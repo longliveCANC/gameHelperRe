@@ -80,7 +80,7 @@ button.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();button
 document.querySelector('#extensionsMenu').append(button);
 
 async function generate(params,payload,port,signal,debug,progress){
-  const body={...params,messages:payload.messages,tools:payload.tools,tool_choice:'auto',n:1,
+  const body={...params,messages:payload.messages,tools:payload.tools,tool_choice:payload.tools?.length?'auto':undefined,n:1,
     stream:Boolean(payload.stream&&params.stream)};
   // Only generation controls, never provider URLs, headers, credentials or raw preset data.
   const settings={stream:body.stream,tool_choice:body.tool_choice,n:body.n};
