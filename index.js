@@ -7,6 +7,7 @@ import {readGeneration} from './response.js';
 import {pluginId,webBase} from './environment.js';
 import {shared} from './shared.js';
 import {tavernPlayer} from './player.js';
+import {tavernMusic} from './music.js';
 import {tavernFiles} from './tavern-files.js';
 import {render} from './render.js';
 import {renderStory} from './story.js';
@@ -116,6 +117,10 @@ function handleMessage(event){
   if(!player.accepts(event))return;
   const port=event.ports[0];
   if(!port)return;
+  if(event.data?.type==='assa:music'){
+    tavernMusic(event.data).then(value=>port.postMessage({value}),error=>port.postMessage({error:error.message})).finally(()=>port.close());
+    return;
+  }
   if(event.data?.type==='assa:storage'){
     const task=event.data.action==='formatStory'?formatStory(event.data.value)
       :event.data.action==='session'?sessionGrant(event.data.value)

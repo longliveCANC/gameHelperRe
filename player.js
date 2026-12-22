@@ -61,7 +61,7 @@ export function tavernPlayer(base,owner=window){
       button:is(:focus-visible,:hover) svg{opacity:1}
     </style>
     <dialog aria-label="${pluginId}">
-      <iframe title="${pluginId}" allow="fullscreen; autoplay; accelerometer; gyroscope"></iframe>
+      <iframe title="${pluginId}" allow="fullscreen; autoplay; accelerometer; gyroscope; clipboard-write 'src'"></iframe>
       <button type="button" aria-label="收起夜奏，返回酒馆" title="收起夜奏，返回酒馆">
         <svg width="38" height="16" viewBox="0 0 38 16" aria-hidden="true">
           <path d="M2 5H11L19 10L27 5H36" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>
@@ -72,7 +72,14 @@ export function tavernPlayer(base,owner=window){
     frame=root.querySelector('iframe');
     root.querySelector('button').onclick=minimize;
     dialog.oncancel=event=>{event.preventDefault();minimize()};
-    frame.onload=()=>{loaded=true;notify()};
+    const manifest=owner.fetch(new URL('./manifest.json',import.meta.url),{cache:'no-store'})
+      .then(response=>response.json()).catch(()=>null);
+    frame.onload=async()=>{
+      loaded=true;
+      notify();
+      const info=await manifest;
+      if(info?.version)frame.contentWindow?.postMessage({type:'assa:version',version:info.version},origin);
+    };
     frame.src=playerURL(base,owner.location.origin);
     doc.body.append(host);
   }
