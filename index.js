@@ -1,0 +1,167 @@
+import {defaultCard,tavernInfo} from './default-card.js';
+import {selected_world_info,world_info,METADATA_KEY} from '/scripts/world-info.js';
+import {user_avatar,getUserAvatar} from '/scripts/personas.js';
+import {isGenerating,saveSettings} from '/script.js';
+import {characterBinding,recoverCharacter} from './character.js';
+import {readGeneration} from './response.js';
+import {pluginId,webBase} from './environment.js';
+import {shared} from './shared.js';
+import {tavernPlayer} from './player.js';
+import {tavernFiles} from './tavern-files.js';
+import {render} from './render.js';
+import {renderStory} from './story.js';
+import {registerMacros} from './macros.js';
+
+const context=()=>SillyTavern.getContext();
+const install=shared.install??=defaultCard(context);
+const binding=shared.binding??=characterBinding(context,()=>isGenerating()||document.querySelector('#curEditTextarea,.reasoning_edit_textarea'),install);
+async function openingPlayer(){
+  const {name1,powerUserSettings}=context();
+  const player={name:name1,avatar:user_avatar,description:powerUserSettings.persona_description??''};
+  if(user_avatar){
+    try{
+      const response=await fetch(getUserAvatar(user_avatar),{cache:'no-cache'});
+      if(response.ok)player.image=await response.blob();
+    }catch{} // A missing portrait must not block the name and description.
+  }
+  return player;
+}
+async function editOpeningDescription({avatar,name,previous,description}){
+  const {name1,powerUserSettings}=context();
+  const field=document.getElementById('persona_description');
+  if(user_avatar!==avatar||name1!==name||previous!==(powerUserSettings.persona_description??''))
+    throw Error('酒馆人设已变更，请重新进入角色配置');
+  if(!field||typeof description!=='string')throw Error('无法编辑酒馆介绍');
+  // Use the persona editor's own update, token count and debounced settings save.
+  field.value=description;
+  field.dispatchEvent(new Event('input',{bubbles:true}));
+  if(powerUserSettings.persona_description!==field.value)throw Error('酒馆未接受介绍修改');
+  return field.value;
+}
+async function describeTavern(card){
+  await binding.select(card);
+  return tavernInfo(context(),{globals:selected_world_info,extra:world_info.charLore,chatKey:METADATA_KEY});
+}
+const userFiles=tavernFiles(()=>SillyTavern.getContext().getRequestHeaders());
+const player=tavernPlayer(webBase(location.hostname));
+const ctx=SillyTavern.getContext();
+registerMacros(ctx);
+ctx.eventSource.on(ctx.eventTypes.APP_READY,()=>{
+  void install().catch(e=>toastr.error(e.message));
+  if(player.restore())openGame();
+});
+const button=document.createElement('div');
+button.className='list-group-item flex-container flexGap5 interactable';
+button.id=pluginId+'-entry';
+button.tabIndex=0;
+button.setAttribute('role','button');
+button.innerHTML='<div class="fa-solid fa-dice-d20 extensionsMenuExtensionButton"></div><span>'+pluginId+'</span>';
+function showGame(){
+  player.open();
+  void binding.select().catch(e=>toastr.error(e.message));
+}
+// A minimized frame still holds its preferences and can finish pending writes.
+let mounted=false;
+function openGame(){
+  if(mounted||!navigator.locks)return showGame();
+  navigator.locks.request(pluginId+':player',{mode:'shared',ifAvailable:true},async lock=>{
+    if(!lock)throw Error('正在重置插件数据，请稍后再试');
+    if(mounted)return showGame();
+    showGame();
+    mounted=true;
+    await new Promise(resolve=>window.addEventListener('pagehide',resolve,{once:true}));
+    mounted=false;
+  }).catch(e=>toastr.error(e.message));
+}
+button.onclick=openGame;
+window.addEventListener('message',handleMessage);
+button.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();button.click()}};
+document.querySelector('#extensionsMenu').append(button);
+
+async function generate(params,payload,port,signal,debug,progress){
+  const body={...params,messages:payload.messages,tools:payload.tools,tool_choice:'auto',n:1,
+    stream:Boolean(payload.stream&&params.stream)};
+  // Only generation controls, never provider URLs, headers, credentials or raw preset data.
+  const settings={stream:body.stream,tool_choice:body.tool_choice,n:body.n};
+  for(const name of ['temperature','top_p','top_k','max_tokens','frequency_penalty','presence_penalty','seed']){
+    if(Number.isFinite(body[name]))settings[name]=body[name];
+  }
+  if(debug)port.postMessage({type:'generationSettings',settings});
+  const res=await fetch('/api/backends/chat-completions/generate',{
+    method:'POST',headers:SillyTavern.getContext().getRequestHeaders(),
+    body:JSON.stringify(body),signal,
+  });
+  if(res.ok)progress?.('connected');
+  const result=await readGeneration(res,text=>port.postMessage({type:'text',text}),progress);
+  return {...result,status:res.status};
+}
+
+// This belongs to the signed-in tavern profile, never to a save or attachment.
+async function sessionGrant(value){
+  const ctx=context();
+  const name=pluginId+'.session';
+  if(value!==undefined){
+    if(value&&!/^gh1\.[\w-]+$/.test(value))throw Error('无效的夜奏登录凭据');
+    if(value)ctx.extensionSettings[name]=value;
+    else delete ctx.extensionSettings[name];
+    await saveSettings();
+  }
+  return ctx.extensionSettings[name]||'';
+}
+async function formatStory({text,depth,isEdit,card}){
+  if(card)binding.verify(card);
+  return renderStory(text,{depth,isEdit,characterOverride:context().name2});
+}
+function handleMessage(event){
+  if(!player.accepts(event))return;
+  const port=event.ports[0];
+  if(!port)return;
+  if(event.data?.type==='assa:storage'){
+    const task=event.data.action==='formatStory'?formatStory(event.data.value)
+      :event.data.action==='session'?sessionGrant(event.data.value)
+      :event.data.action==='openingPlayer'?openingPlayer()
+      :event.data.action==='editOpeningDescription'?editOpeningDescription(event.data.value)
+      :event.data.action==='tavernInfo'?describeTavern(event.data.card)
+      :event.data.action==='recoverCharacter'?recoverCharacter(binding,userFiles,event.data)
+      :event.data.action==='character'
+      ?binding.select(event.data.card)
+      :event.data.kind==='tavern'?userFiles(event.data):Promise.reject(Error('仅支持酒馆用户目录'));
+    task.then(value=>port.postMessage({value}),e=>port.postMessage({error:e.message,name:e.name})).finally(()=>port.close());
+    return;
+  }
+  if(event.data?.type!=='assa:turn')return;
+  const debug=event.data.requestSettings===true;
+  const progress=event.data.requestProgress?phase=>port.postMessage({type:'progress',phase}):undefined;
+  const abort=new AbortController();
+  let phase='render',params,timer,card;
+  function close(){
+    window.removeEventListener('pagehide',close);
+    clearTimeout(timer);abort.abort();port.close();
+  }
+  window.addEventListener('pagehide',close,{once:true});
+  port.onmessage=async({data:{type,payload,timeout}})=>{
+    if(type==='cancel')return close();
+    if(type!==phase)return;
+    phase='busy';
+    clearTimeout(timer);
+    timer=setTimeout(close,timeout);
+    try{
+      if(type==='render'){
+        card=await binding.select(payload.card);
+        if(!card)throw Error('请在酒馆选择单个角色');
+        const result=await render(payload);
+        binding.verify(card);
+        params=result.params;
+        phase='generate';
+        port.postMessage({...result.rendered,card});
+      }else{
+        binding.verify(card);
+        port.postMessage(await generate(params,payload,port,abort.signal,debug,progress));
+        close();
+      }
+    }catch(error){
+      port.postMessage({error:error.message});
+      close();
+    }
+  };
+}

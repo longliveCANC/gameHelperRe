@@ -1,0 +1,9 @@
+{
+  "display_name": "gameHelperRe",
+  "js": "index.js",
+  "loading_order": 100,
+  "author": "assa",
+  "version": "0.9.0",
+  "requires": [],
+  "optional": []
+}
