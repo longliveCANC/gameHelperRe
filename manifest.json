@@ -3,7 +3,7 @@
   "js": "index.js",
   "loading_order": 100,
   "author": "assa",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "requires": [],
   "optional": [],
   "auto_update": true

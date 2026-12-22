@@ -7,6 +7,7 @@ import {readGeneration} from './response.js';
 import {pluginId,webBase} from './environment.js';
 import {shared} from './shared.js';
 import {tavernPlayer} from './player.js';
+import {mountUpdates} from './updates.js';
 import {tavernMusic} from './music.js';
 import {tavernFiles} from './tavern-files.js';
 import {render} from './render.js';
@@ -47,7 +48,9 @@ const userFiles=tavernFiles(()=>SillyTavern.getContext().getRequestHeaders());
 const player=tavernPlayer(webBase(location.hostname));
 const ctx=SillyTavern.getContext();
 registerMacros(ctx);
+let updates;
 ctx.eventSource.on(ctx.eventTypes.APP_READY,()=>{
+  if(pluginId==='gameHelperRe')updates=mountUpdates(context,saveSettings);
   void install().catch(e=>toastr.error(e.message));
   if(player.restore())openGame();
 });
@@ -117,6 +120,12 @@ function handleMessage(event){
   if(!player.accepts(event))return;
   const port=event.ports[0];
   if(!port)return;
+  if(event.data?.type==='assa:pluginUpdate'){
+    const {action,value}=event.data;
+    const task=updates?updates.run(action,value):Promise.resolve({state:'debug'});
+    task.then(value=>port.postMessage({value})).finally(()=>port.close());
+    return;
+  }
   if(event.data?.type==='assa:music'){
     tavernMusic(event.data).then(value=>port.postMessage({value}),error=>port.postMessage({error:error.message})).finally(()=>port.close());
     return;
