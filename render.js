@@ -1,4 +1,5 @@
 import {promptStory} from './story.js';
+import {historyLayout} from './history-layout.js';
 import {worldSlots} from './placements.js';
 import {extension_prompt_roles as roles,parseMesExamples,isGenerating,extension_prompt_types as positions,
   depth_prompt_depth_default,depth_prompt_role_default,getExtensionPromptRoleByName} from '/script.js';
@@ -10,7 +11,7 @@ import {MacrosParser} from '/scripts/macros.js';
 import {bindLastUserMessage,expandLegacy} from './macros.js';
 import {shared} from './shared.js';
 
-export async function render({history,ranges,lastUserMessage,variables,reserve,tools,placements=[]}){
+export async function render({history,ranges,bounds,timing,lastUserMessage,variables,reserve,tools,placements=[]}){
   const ctx=SillyTavern.getContext();
   if(shared.rendering||isGenerating())throw Error('酒馆正在生成，请稍后再试');
   if(ctx.mainApi!=='openai')throw Error('请在酒馆选择聊天补全接口');
@@ -30,25 +31,22 @@ export async function render({history,ranges,lastUserMessage,variables,reserve,t
   shared.rendering=true;
   shared.snapshot=variables;
   try{
-    if(ranges?.length){
-      const processed=promptStory(history[0].content,ranges,ctx);
-      history=[{role:'user',content:processed.content}];
-      if(processed.action!==undefined&&processed.action!==latest){
-        restoreMessage();
-        restoreMessage=bindLastUserMessage(ctx,MacrosParser,processed.action);
-      }
+    const records=historyLayout({history,ranges,bounds,timing},(text,parts)=>promptStory(text,parts,ctx));
+    const processed=records.current;
+    if(processed.action!==undefined&&processed.action!==latest){
+      restoreMessage();
+      restoreMessage=bindLastUserMessage(ctx,MacrosParser,processed.action);
     }
     // Prompt budgeting uses the global setting. Do not persist changes to the tavern preset.
     settings.function_calling=true;
-    const slots=worldSlots(ctx,placements,{template:newWorldInfoEntryTemplate,positions:world_info_position,roles});
+    const world=[...placements,...records.placements];
+    const slots=worldSlots(ctx,world,{template:newWorldInfoEntryTemplate,positions:world_info_position,roles});
     // Do not copy memory, vectors or depth injections from the open tavern chat.
     for(const key of Object.keys(prompts))delete prompts[key];
     for(const [key,items] of slots.outlets)
       ctx.setExtensionPrompt(ids.CUSTOM_WI_OUTLET(key),items.join('\n'),positions.NONE,0);
     const card=ctx.getCharacterCardFields();
-    const entries=history.map(({role,content})=>({
-      is_user:role==='user',name:role==='user'?ctx.name1:ctx.name2,mes:content,extra:{},
-    }));
+    const entries=[{is_user:true,name:ctx.name1,mes:processed.content,extra:{}}];
     ctx.setExtensionPrompt('2_floating_prompt','',positions.IN_PROMPT,0);
     const depth=character.data?.extensions?.depth_prompt;
     ctx.setExtensionPrompt(ids.DEPTH_PROMPT,card.charDepthPrompt||'',positions.IN_CHAT,
@@ -56,10 +54,10 @@ export async function render({history,ranges,lastUserMessage,variables,reserve,t
     const pu=ctx.powerUserSettings;
     if(pu.persona_description_position===personaPositions.AT_DEPTH)
       ctx.setExtensionPrompt('PERSONA_DESCRIPTION',card.persona,positions.IN_CHAT,pu.persona_description_depth,true,pu.persona_description_role);
-    const scan=entries.map(x=>world_info_include_names?x.name+': '+x.mes:x.mes).reverse();
+    const scan=[world_info_include_names?ctx.name1+': '+records.scan:records.scan];
     const budget=settings.openai_max_context-settings.openai_max_tokens;
-    const reserved=await ctx.getTokenCountAsync(JSON.stringify({reserve,tools,placements}));
-    if(reserved>=budget)throw Error('引擎状态和工具超过酒馆上下文预算');
+    const reserved=await ctx.getTokenCountAsync(JSON.stringify({reserve,tools,placements:world,records:records.direct}));
+    if(reserved>=budget)throw Error('历史、引擎状态和工具超过酒馆上下文预算');
     const wi=await slots.scan(()=>ctx.getWorldInfoPrompt(scan,budget-reserved,true,{
       personaDescription:card.persona,characterDescription:card.description,
       characterPersonality:card.personality,characterDepthPrompt:card.charDepthPrompt,
@@ -96,20 +94,13 @@ export async function render({history,ranges,lastUserMessage,variables,reserve,t
     if(!messages?.some(m=>m.role==='user'))throw Error('酒馆预设未保留玩家输入，请检查聊天历史与上下文长度');
     slots.replace(messages);
     if(!pu.experimental_macro_engine)for(const m of messages)m.content=expandLegacy(m.content,variables);
-    // Keep mandatory prompts and the current action. Trim oldest complete pairs only.
-    const fixed=placements.length?await ctx.getTokenCountAsync(JSON.stringify({reserve,tools})):reserved;
-    let remaining=history.length-1;
-    while(await ctx.getTokenCountAsync(JSON.stringify(messages))>budget-fixed){
-      const i=messages.findIndex((m,j)=>m.role==='user'&&messages[j+1]?.role==='assistant'&&
-        history.some((h,k)=>h.role==='user'&&h.content===m.content&&history[k+1]?.content===messages[j+1].content));
-      if(remaining<2||i<0||!messages.slice(i+2).some(m=>m.role==='user'))
-        throw Error('酒馆上下文空间不足，请提高上限或精简预设');
-      messages.splice(i,2);
-      remaining-=2;
-    }
+    const assembled=records.insert(messages);
+    const fixed=await ctx.getTokenCountAsync(JSON.stringify({reserve,tools}));
+    if(await ctx.getTokenCountAsync(JSON.stringify(assembled))>budget-fixed)
+      throw Error('酒馆上下文空间不足，请提高上限或精简预设');
     if(SillyTavern.getContext().characterId!==ctx.characterId||ctx.getChatCompletionModel()!==model||
       settings.chat_completion_source!==source)throw Error('酒馆角色或模型已切换，请重新提交');
-    const {generate_data}=await createGenerationParameters({...settings,function_calling:true},model,'normal',messages);
+    const {generate_data}=await createGenerationParameters({...settings,function_calling:true},model,'normal',assembled);
     return {params:generate_data,rendered:{messages:generate_data.messages,model,source,placed:placements.length}};
   }finally{
     for(const key of Object.keys(prompts))delete prompts[key];
