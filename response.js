@@ -1,6 +1,6 @@
 // SillyTavern 1.19 forwards the body of a streamed request without the upstream MIME type.
 // Inspect the first non-whitespace character so a JSON error or fallback is still handled.
-export async function readGeneration(res,onText,progress){
+export async function readGeneration(res,onText,progress,onThinking,onTools){
   if(!res.ok)throw Error('酒馆模型请求失败 HTTP '+res.status);
   if(!res.body)throw Error('酒馆模型未返回数据');
   let raw='',buffer='',format,thinking=false;
@@ -28,8 +28,10 @@ export async function readGeneration(res,onText,progress){
       try{event=JSON.parse(value)}catch{throw Error('酒馆模型返回了无效的流式事件')}
       if(event.error)throw Error('酒馆模型返回流式错误，请检查连接或上下文长度');
       const delta=event.choices?.[0]?.delta;
+      if(Array.isArray(delta?.tool_calls)&&delta.tool_calls.length)onTools?.(delta.tool_calls);
+      const reasoning=delta?.reasoning_content||delta?.reasoning;
+      if(typeof reasoning==='string'&&reasoning)onThinking?.(reasoning);
       if(progress){
-        const reasoning=delta?.reasoning_content||delta?.reasoning;
         if(reasoning&&!thinking){progress('thinking');thinking=true}
         const parts=[reasoning,delta?.content,...(delta?.tool_calls??[]).map(t=>t.function?.arguments)];
         const bytes=encoder.encode(parts.filter(v=>typeof v==='string').join('')).length;

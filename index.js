@@ -3,6 +3,7 @@ import {selected_world_info,world_info,METADATA_KEY} from '/scripts/world-info.j
 import {user_avatar} from '/scripts/personas.js';
 import {isGenerating,saveSettings} from '/script.js';
 import {characterBinding,recoverCharacter} from './character.js';
+import {generationSettings,requestObserver} from './request-trace.js';
 import {readGeneration} from './response.js';
 import {pluginId,webBase} from './environment.js';
 import {shared} from './shared.js';
@@ -14,6 +15,7 @@ import {render} from './render.js';
 import {renderStory} from './story.js';
 import {registerMacros} from './macros.js';
 
+const fetchGeneration=shared.fetchGeneration??=requestObserver(globalThis);
 const context=()=>SillyTavern.getContext();
 const install=shared.install??=defaultCard(context);
 const binding=shared.binding??=characterBinding(context,()=>isGenerating()||document.querySelector('#curEditTextarea,.reasoning_edit_textarea'),install);
@@ -75,21 +77,20 @@ window.addEventListener('message',handleMessage);
 button.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();button.click()}};
 document.querySelector('#extensionsMenu').append(button);
 
-async function generate(params,payload,port,signal,debug,progress){
+async function generate(params,payload,port,signal,debug,progress,extended){
   const body={...params,messages:payload.messages,tools:payload.tools,tool_choice:payload.tools?.length?'auto':undefined,n:1,
     stream:Boolean(payload.stream&&params.stream)};
   // Only generation controls, never provider URLs, headers, credentials or raw preset data.
-  const settings={stream:body.stream,tool_choice:body.tool_choice,n:body.n};
-  for(const name of ['temperature','top_p','top_k','max_tokens','frequency_penalty','presence_penalty','seed']){
-    if(Number.isFinite(body[name]))settings[name]=body[name];
-  }
+  const settings=generationSettings(body);
   if(debug)port.postMessage({type:'generationSettings',settings});
-  const res=await fetch('/api/backends/chat-completions/generate',{
+  const res=await fetchGeneration('/api/backends/chat-completions/generate',{
     method:'POST',headers:SillyTavern.getContext().getRequestHeaders(),
     body:JSON.stringify(body),signal,
-  });
+  },debug&&extended&&((request)=>port.postMessage({type:'observedRequest',request})));
   if(res.ok)progress?.('connected');
-  const result=await readGeneration(res,text=>port.postMessage({type:'text',text}),progress);
+  const result=await readGeneration(res,text=>port.postMessage({type:'text',text}),progress,
+    extended?text=>port.postMessage({type:'thinking',text}):undefined,
+    extended?calls=>port.postMessage({type:'toolPreview',calls}):undefined);
   return {...result,status:res.status};
 }
 
@@ -138,6 +139,7 @@ function handleMessage(event){
   }
   if(event.data?.type!=='assa:turn')return;
   const debug=event.data.requestSettings===true;
+  const extended=event.data.requestDetails===true;
   const progress=event.data.requestProgress?phase=>port.postMessage({type:'progress',phase}):undefined;
   const abort=new AbortController();
   let phase='render',params,timer,card;
@@ -163,7 +165,7 @@ function handleMessage(event){
         port.postMessage({...result.rendered,card});
       }else{
         binding.verify(card);
-        port.postMessage(await generate(params,payload,port,abort.signal,debug,progress));
+        port.postMessage(await generate(params,payload,port,abort.signal,debug,progress,extended));
         close();
       }
     }catch(error){

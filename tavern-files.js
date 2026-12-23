@@ -1,4 +1,5 @@
 import {pluginId} from './environment.js';
+import {paged,pageKeys,planPages,unpackPages} from './json-pages.js';
 const prefix=pluginId+'-';
 // SillyTavern resolves both endpoints inside the signed-in user's user/files folder.
 // The frame supplies IDs only. It cannot choose paths, request headers or destinations.
@@ -9,6 +10,19 @@ const catalogVersion=2;
 const recent=prefix+'latest.json';
 const updated=save=>save._webUpdated??save.created??0;
 const filename=id=>prefix+id+'.json';
+const fragment=(id,key)=>prefix+'page-'+id+'-'+key+'.json';
+const pageConcurrency=4;
+async function batch(items,work){
+  // Drain in-flight transfers before any rollback.
+  let cursor=0,failure;
+  async function worker(){
+    while(!failure&&cursor<items.length){
+      try{await work(items[cursor++])}catch(error){failure=error}
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(pageConcurrency,items.length)},worker));
+  if(failure)throw failure;
+}
 
 // The standalone extension mirrors backend/saves/summary.js without importing engine files.
 function saveSummary({floors,config}){
@@ -78,10 +92,50 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
     if(!Array.isArray(data)||!data.every(valid))throw Error('酒馆存档目录损坏，请检查 '+index);
     return [...new Set(data)];
   }
-  async function read(id){
-    const save=await load(filename(id));
-    if(save!==undefined&&(save?.id!==id||!Array.isArray(save.floors)))throw Error('酒馆存档与文件名不符');
+  let cache;
+  async function open(id){
+    const head=await load(filename(id));
+    const meta=paged(head)?head[2]:head;
+    if(head!==undefined&&(meta?.id!==id||(!paged(head)&&!Array.isArray(head.floors))))
+      throw Error('酒馆存档与文件名不符');
+    return {head,meta};
+  }
+  async function fragments(id,head){
+    const pages=new Map(),keys=pageKeys(head);
+    await batch(keys,async key=>{
+      const cached=cache?.id===id&&cache.pages.get(key);
+      const page=cached||await load(fragment(id,key));
+      if(page?.key!==key||typeof page.text!=='string')throw Error('存档分块缺失或损坏，请检查备份');
+      pages.set(key,page);
+    });
+    return pages;
+  }
+  async function read(id,previous){
+    const {head,meta}=await open(id);
+    if(!head)return;
+    if(previous!=null&&previous===meta._webUpdated)return true;
+    const pages=await fragments(id,head);
+    const save=unpackPages(head,pages);
+    if(save?.id!==id||!Array.isArray(save.floors)||save._webUpdated!==meta._webUpdated)
+      throw Error('酒馆存档与文件名或版本不符');
+    cache={id,pages};
     return save;
+  }
+  async function readCard(id){
+    const {head,meta}=await open(id);
+    if(!head)return;
+    if(!paged(head))return saveCard(head);
+    if(meta.catalogVersion===catalogVersion&&meta.card?.id===id&&meta.card.updated===updated(meta))
+      return meta.card;
+    return saveCard(await read(id));
+  }
+  async function unlink(name,optional=false){
+    const res=await request('/api/files/delete',{method:'POST',headers:headers(),redirect:'error',
+      body:JSON.stringify({path:'user/files/'+name})});
+    if(!res.ok&&!(optional&&res.status===404))throw Error('删除酒馆存档失败 HTTP '+res.status);
+  }
+  async function discard(id,keys){
+    await batch(keys,key=>unlink(fragment(id,key),true).catch(error=>console.warn('存档分块清理失败',error.message)));
   }
   // A small write-ahead list in latest survives interrupted transfers and device changes.
   // Refresh only changed rows, then acknowledge them after the derived file is durable.
@@ -102,9 +156,8 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
         changed=true;
         if(id===pointer?.id&&lastCard?.id===id&&lastCard.updated===pointer.updated)row=lastCard;
         else{
-          const save=await read(id);
-          if(!save)continue;
-          row=saveCard(save);
+          row=await readCard(id);
+          if(!row)continue;
         }
       }
       items.push({...row,number:i+1});
@@ -128,17 +181,17 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
     let best;
     const items=[];
     for(const id of await ids()){
-      const candidate=await read(id);
+      const candidate=await readCard(id);
       if(!candidate)continue;
-      items.push(saveCard(candidate));
-      if(!best||updated(candidate)>updated(best))best=candidate;
+      items.push(candidate);
+      if(!best||candidate.updated>best.updated)best=candidate;
     }
     if(!best)return null;
     try{
       await upload(catalog,{version:catalogVersion,items});
-      await upload(recent,{id:best.id,updated:updated(best)});
+      await upload(recent,{id:best.id,updated:best.updated});
     }catch{console.warn('存档索引将在下次读取时重建')}
-    return includeSave?best:{id:best.id};
+    return includeSave?read(best.id):{id:best.id};
   }
   // A bounded ring keeps the index small. A recycled slot can never return another request's body.
   async function journal(id,key,value,limit){
@@ -217,23 +270,24 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
       if(value===undefined)return load(name);
       return upload(name,value);
     }
-    if(action==='read')return read(id);
+    if(action==='read')return exclusive(()=>read(id,previous));
     if(action==='delete')return exclusive(async()=>{
-      const entries=await ids(),current=await read(id);
+      const entries=await ids(),{head,meta:current}=await open(id);
       if(!entries.includes(id)||!current||updated(current)!==previous)throw Error('存档已更新，请重新选择');
+      const keys=pageKeys(head);
       // Invalidate Continue before unlinking. An interrupted delete can rebuild it from disk.
       const pointer=await load(recent);
       if(pointer?.id===id)await upload(recent,{dirty:(pointer.dirty??[]).filter(key=>key!==id)});
-      const res=await request('/api/files/delete',{method:'POST',headers:headers(),redirect:'error',
-        body:JSON.stringify({path:'user/files/'+filename(id)})});
-      if(!res.ok)throw Error('删除酒馆存档失败 HTTP '+res.status);
+      await unlink(filename(id));
+      if(cache?.id===id)cache=null;
       if(lastCard?.id===id)lastCard=null;
+      await discard(id,keys);
       await upload(index,entries.filter(key=>key!==id));
     });
     if(action!=='write'||save?.id!==id||!Array.isArray(save.floors)||!save.state||!save.config)
       throw Error('无效的酒馆存档操作');
     return exclusive(async()=>{
-      const current=await read(id);
+      const {head:base,meta:current}=await open(id);
       if((current?._webUpdated??null)!==previous||Boolean(current)!==(previous!==null))
         throw Error('存档已更新，请重新载入');
       if(!current){
@@ -241,17 +295,43 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
         // Reserve first. If a transfer fails, the list ignores this missing file.
         if(!entries.includes(id))await upload(index,[...entries,id]);
       }
-      // Write ahead: a failed save leaves a version mismatch, repaired on Continue.
-      // No fallible index write after a successful save, and no catalog rewrite on ordinary turns.
-      const pointer=await load(recent);
-      const dirty=new Set(pointer?.dirty??[]);
-      dirty.add(id);
-      lastCard=null;
-      await upload(recent,{id,updated:updated(save),dirty:[...dirty]});
-      const bytes=new TextEncoder().encode(JSON.stringify(save));
-      const card=saveCard(save,bytes.length);
-      await upload(filename(id),bytes);
+      const pages=await fragments(id,base);
+      const {head,text,added,removed}=planPages(save,base,pages);
+      const card=saveCard(save,new Blob([text]).size);
+      if(paged(head))head.push({id,_webUpdated:save._webUpdated,created:save.created,catalogVersion,card});
+      let publishing=false;
+      try{
+        await batch(added,page=>upload(fragment(id,page.key),page));
+        // Recheck after a long upload. The root is the sole commit point.
+        if(added.length&&((await open(id)).meta?._webUpdated??null)!==previous)
+          throw Error('存档已更新，请重新载入');
+        const pointer=await load(recent);
+        const dirty=new Set(pointer?.dirty??[]);
+        dirty.add(id);
+        lastCard=null;
+        await upload(recent,{id,updated:updated(save),dirty:[...dirty]});
+        publishing=true;
+        await upload(filename(id),head);
+      }catch(error){
+        // A lost acknowledgement can mean the new root is already live.
+        // Never remove its pages when the outcome cannot be established.
+        if(publishing){
+          const actual=await load(filename(id));
+          if(JSON.stringify(actual)!==JSON.stringify(head)){
+            const live=new Set(pageKeys(actual));
+            await discard(id,added.map(p=>p.key).filter(key=>!live.has(key)));
+            throw error;
+          }
+        }else{
+          await discard(id,added.map(p=>p.key));
+          throw error;
+        }
+      }
+      for(const key of removed)pages.delete(key);
+      for(const page of added)pages.set(page.key,page);
+      cache={id,pages};
       lastCard=card;
+      await discard(id,removed);
     });
   };
 }
