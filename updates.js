@@ -1,41 +1,53 @@
+import {webBase} from './environment.js';
 const official=/^https:\/\/github\.com\/longliveCANC\/gameHelperRe(?:\.git)?\/?$/i;
 const preference='gameHelperRe.autoUpdate';
+const base=webBase('localhost');
+const versionFormat=/^\d+\.\d+\.\d+$/;
+async function readVersion(url){
+  const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+  if(!response.ok)throw Error('暂时无法读取版本，请重试');
+  const {version}=await response.json();
+  if(!versionFormat.test(version))throw Error('版本信息无效，请重试');
+  return version;
+}
 
-export function pluginUpdates({context,saveSettings,scope,request=fetch,notify}){
-  let state='idle',busy=false,error='';
-  const snapshot=()=>({state,busy,error,auto:context().extensionSettings[preference]===true});
+export function pluginUpdates({context,saveSettings,scope,request=fetch,notify,versionOf=readVersion}){
+  let state='idle',busy=false,error='',latest='',current='';
+  const snapshot=()=>({state,busy,error,latest,current,auto:context().extensionSettings[preference]===true});
   async function post(route,global){
     const response=await request('/api/extensions/'+route,{
-      method:'POST',headers:context().getRequestHeaders(),signal:AbortSignal.timeout(60000),
+      method:'POST',headers:context().getRequestHeaders(),signal:AbortSignal.timeout(15000),
       body:JSON.stringify({extensionName:'gameHelperRe',global})
     });
-    if(!response.ok)throw Error(response.status===403?'请联系酒馆管理员更新全局插件':'酒馆更新请求失败，请检查 GitHub 连接');
+    if(!response.ok)throw Error(response.status===403?'请联系酒馆管理员更新全局插件':'酒馆无法连接已安装的更新源，请检查网络后重试');
     return response.json();
   }
   async function run(action,value){
     if(action==='status'||busy)return snapshot();
-    busy=true;error='';notify(snapshot());
+    busy=action;error='';notify(snapshot());
     try{
       if(action==='auto'&&typeof value==='boolean'){
         const settings=context().extensionSettings,old=settings[preference];
         settings[preference]=value;
         try{await saveSettings()}catch{settings[preference]=old;throw Error('未能保存自动更新设置')}
       }else if((action==='check'||action==='install')&&state!=='installed'){
-        const global=await scope();
-        const info=await post('version',global);
-        if(!info.remoteUrl)throw Error('请先通过酒馆「安装扩展」从 GitHub 安装正式版');
-        if(!official.test(info.remoteUrl)||info.currentBranchName!=='main')
-          throw Error('当前来源或分支与正式版不同，请在酒馆扩展管理中检查');
-        if(typeof info.isUpToDate!=='boolean')throw Error('酒馆没有返回版本状态');
-        state=info.isUpToDate?'latest':'available';
+        [current,latest]=await Promise.all([versionOf(new URL('./manifest.json',import.meta.url)),versionOf(base+'plugin/version.json')]);
+        state=latest.localeCompare(current,'en',{numeric:true})>0?'available':'latest';
         if(state==='available'&&action==='install'){
-          const result=await post('update',global);
-          if(typeof result.isUpToDate!=='boolean')throw Error('请在酒馆扩展管理中确认更新结果');
+          const global=await scope();
+          const info=await post('version',global);
+          if(!info.remoteUrl)throw Error('请通过酒馆「安装扩展」安装正式版');
+          if((!official.test(info.remoteUrl)&&info.remoteUrl!==base+'gameHelperRe.git')||info.currentBranchName!=='main')
+            throw Error('当前来源或分支与正式版不同，请在酒馆扩展管理中检查');
+          if(info.isUpToDate!==false)throw Error('安装源尚未同步，请稍后重试');
+          await post('update',global);
+          const installed=await versionOf(new URL('./manifest.json',import.meta.url));
+          if(installed.localeCompare(latest,'en',{numeric:true})<0)throw Error('未检测到新版本，请刷新酒馆后重试');
           state='installed';
         }
       }
     }catch(e){
-      error=e.name==='TimeoutError'?'更新请求超时，请在酒馆扩展管理中确认结果':
+      error=e.name==='TimeoutError'?'连接超时，请重试':
         e.name==='Error'?e.message:'无法连接酒馆更新服务';
     }finally{busy=false;notify(snapshot())}
     return snapshot();
@@ -54,12 +66,13 @@ export function mountUpdates(context,saveSettings){
   const auto=box.querySelector('input'),[check,install]=box.querySelectorAll('button');
   const status=box.querySelector('[role=status]');
   const messages={idle:'',available:'发现新版本',latest:'已是最新版本',installed:'更新完成，请刷新酒馆生效'};
-  function notify({state,busy,error,auto:enabled}){
+  function notify({state,busy,error,auto:enabled,latest}){
     auto.checked=enabled;
     auto.disabled=check.disabled=install.disabled=busy;
     install.style.display=state==='available'?'':'none';
     check.style.display=state==='installed'?'none':'';
-    status.textContent=busy?'处理中…':error||messages[state];
+    status.textContent=busy?({check:'正在检查…',install:'正在更新…',auto:'正在保存…'}[busy]):error||
+      (state==='available'?'可更新至 v'+latest:messages[state]);
   }
   async function scope(){
     const {extensionTypes}=await import('/scripts/extensions.js');
@@ -74,8 +87,8 @@ export function mountUpdates(context,saveSettings){
   install.onclick=()=>service.run('install');
   auto.onchange=()=>service.run('auto',auto.checked);
   notify(service.snapshot());
-  fetch(new URL('./manifest.json',import.meta.url),{cache:'no-store'}).then(r=>r.json())
-    .then(info=>{box.querySelector('span').textContent='v'+info.version}).catch(()=>{});
+  readVersion(new URL('./manifest.json',import.meta.url))
+    .then(version=>{box.querySelector('span').textContent='v'+version}).catch(()=>{});
   if(service.snapshot().auto)void service.run('install').then(({state,error})=>{
     if(state==='installed')toastr.success('gameHelperRe 已更新，请刷新酒馆生效');
     else if(error)toastr.warning('gameHelperRe · '+error);
