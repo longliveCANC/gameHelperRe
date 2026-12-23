@@ -1,6 +1,6 @@
 import {defaultCard,tavernInfo} from './default-card.js';
 import {selected_world_info,world_info,METADATA_KEY} from '/scripts/world-info.js';
-import {user_avatar,getUserAvatar} from '/scripts/personas.js';
+import {user_avatar} from '/scripts/personas.js';
 import {isGenerating,saveSettings} from '/script.js';
 import {characterBinding,recoverCharacter} from './character.js';
 import {readGeneration} from './response.js';
@@ -19,14 +19,7 @@ const install=shared.install??=defaultCard(context);
 const binding=shared.binding??=characterBinding(context,()=>isGenerating()||document.querySelector('#curEditTextarea,.reasoning_edit_textarea'),install);
 async function openingPlayer(){
   const {name1,powerUserSettings}=context();
-  const player={name:name1,avatar:user_avatar,description:powerUserSettings.persona_description??''};
-  if(user_avatar){
-    try{
-      const response=await fetch(getUserAvatar(user_avatar),{cache:'no-cache'});
-      if(response.ok)player.image=await response.blob();
-    }catch{} // A missing portrait must not block the name and description.
-  }
-  return player;
+  return {name:name1,avatar:user_avatar,description:powerUserSettings.persona_description??''};
 }
 async function editOpeningDescription({avatar,name,previous,description}){
   const {name1,powerUserSettings}=context();
