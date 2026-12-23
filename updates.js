@@ -1,5 +1,8 @@
 import {webBase} from './environment.js';
-const official=/^https:\/\/github\.com\/longliveCANC\/gameHelperRe(?:\.git)?\/?$/i;
+const official=/^https:\/\/(?:github\.com\/longliveCANC\/gameHelperRe|gitee\.com\/longlivecanc\/game-helper-re)(?:\.git)?\/?$/i;
+// SillyTavern derives the install folder from the repository URL, not display_name.
+const folder=new URL('.',import.meta.url).pathname.split('/').at(-2);
+const extensionName=folder==='game-helper-re'?folder:'gameHelperRe';
 const preference='gameHelperRe.autoUpdate';
 const base=webBase('localhost');
 const versionFormat=/^\d+\.\d+\.\d+$/;
@@ -17,7 +20,7 @@ export function pluginUpdates({context,saveSettings,scope,request=fetch,notify,v
   async function post(route,global){
     const response=await request('/api/extensions/'+route,{
       method:'POST',headers:context().getRequestHeaders(),signal:AbortSignal.timeout(15000),
-      body:JSON.stringify({extensionName:'gameHelperRe',global})
+      body:JSON.stringify({extensionName,global})
     });
     if(!response.ok)throw Error(response.status===403?'请联系酒馆管理员更新全局插件':'酒馆无法连接已安装的更新源，请检查网络后重试');
     return response.json();
@@ -76,7 +79,7 @@ export function mountUpdates(context,saveSettings){
   }
   async function scope(){
     const {extensionTypes}=await import('/scripts/extensions.js');
-    const type=extensionTypes['third-party/gameHelperRe'];
+    const type=extensionTypes['third-party/'+extensionName];
     if(type==='local')return false;
     if(type!=='global')throw Error('请在酒馆扩展管理中确认正式版安装位置');
     if(!(await import('/scripts/user.js')).isAdmin())throw Error('全局插件需要酒馆管理员更新');
