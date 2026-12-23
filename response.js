@@ -15,15 +15,18 @@ export async function readGeneration(res,onText,progress,onThinking,onTools){
       buffer=start;
     }else if(format==='sse')buffer+=chunk;
     if(format!=='sse')continue;
+    let remaining=buffer.length;
     const lines=buffer.split('\n');
     buffer=lines.pop();
     for(const row of lines){
+      remaining-=row.length+1;
       const line=row.replace(/\r$/,'');
       if(line.startsWith('data:'))data.push(line.slice(5).trimStart());
       if(line||!data.length)continue;
       const value=data.join('\n');
       data.length=0;
-      if(value.trim()==='[DONE]')continue;
+      // The proxy may keep the connection open or append keepalives in this chunk.
+      if(value==='[DONE]')return {sse:raw.slice(0,raw.length-remaining).trimStart()};
       let event;
       try{event=JSON.parse(value)}catch{throw Error('酒馆模型返回了无效的流式事件')}
       if(event.error)throw Error('酒馆模型返回流式错误，请检查连接或上下文长度');
