@@ -99,7 +99,7 @@ async function sessionGrant(value){
   const ctx=context();
   const name=pluginId+'.session';
   if(value!==undefined){
-    if(value&&!/^gh1\.[\w-]+$/.test(value))throw Error('无效的夜奏登录凭据');
+    if(value&&!/^gh1\.[\w-]+$/.test(value))throw Error('无效的AIRP登录凭据');
     if(value)ctx.extensionSettings[name]=value;
     else delete ctx.extensionSettings[name];
     await saveSettings();

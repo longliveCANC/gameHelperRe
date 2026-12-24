@@ -33,7 +33,7 @@ export function resolveVariable(state,args){
 export function registerMacros(ctx){
   if(shared.registered)return;
   ctx.macros.register('assa',{
-    description:'夜奏当前回合的状态与任务',
+    description:'AIRP当前回合的状态与任务',
     unnamedArgs:1,list:true,exampleUsage:'{{assa::profile::爱丽丝::外貌}}',
     handler:({args})=>resolveVariable(shared.snapshot,args),
   });

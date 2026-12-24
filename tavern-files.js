@@ -225,10 +225,10 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
     if(previous===null&&current)return current;
     const next={...current};
     for(const [key,item] of Object.entries(value)){
-      if(!/^(nocturne\.[a-zA-Z]+|rpcore\.(stream|ambienceGap)|settings|activeId|\/mods|\/characters)$/.test(key))
+      if(!/^(airp\.[a-zA-Z]+|rpcore\.(stream|ambienceGap)|settings|activeId|\/mods|\/characters)$/.test(key))
         throw Error('未知偏好项');
       if(previous&&JSON.stringify(current?.[key]??null)!==JSON.stringify(previous[key]??null))
-        throw Error('酒馆配置已在其他窗口更新，请刷新夜奏');
+        throw Error('酒馆配置已在其他窗口更新，请刷新AIRP');
       next[key]=item;
     }
     await upload(name,next);
