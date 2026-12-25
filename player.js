@@ -1,4 +1,6 @@
+import {displayName} from './project-name.js';
 import {pluginId} from './environment.js';
+const titleName=displayName+(pluginId.endsWith('_debug')?'_debug':'');
 const visibleKey=pluginId+'.visible';
 
 export function playerURL(base,origin){
@@ -39,7 +41,7 @@ export function tavernPlayer(base,owner=window){
     const finish=()=>{
       closing=false;
       dialog.close();
-      if(doc.title===pluginId)doc.title=title;
+      if(doc.title===titleName)doc.title=title;
       notify();
     };
     const animation=transition(true);
@@ -60,9 +62,9 @@ export function tavernPlayer(base,owner=window){
       svg{display:block;margin:auto;opacity:.72;filter:drop-shadow(0 1px 2px #000)}
       button:is(:focus-visible,:hover) svg{opacity:1}
     </style>
-    <dialog aria-label="${pluginId}">
-      <iframe title="${pluginId}" allow="fullscreen; autoplay; accelerometer; gyroscope; clipboard-write 'src'"></iframe>
-      <button type="button" aria-label="收起AIRP，返回酒馆" title="收起AIRP，返回酒馆">
+    <dialog aria-label="${titleName.replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("<","&lt;")}">
+      <iframe title="${titleName.replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("<","&lt;")}" allow="fullscreen; autoplay; accelerometer; gyroscope; clipboard-write 'src'"></iframe>
+      <button type="button" aria-label="收起游戏，返回酒馆" title="收起游戏，返回酒馆">
         <svg width="38" height="16" viewBox="0 0 38 16" aria-hidden="true">
           <path d="M2 5H11L19 10L27 5H36" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>
         </svg>
@@ -89,7 +91,7 @@ export function tavernPlayer(base,owner=window){
       title=doc.title;
       dialog.showModal();
       transition(false);
-      doc.title=pluginId;
+      doc.title=titleName;
       remember(true);
       notify();
     }

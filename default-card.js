@@ -14,17 +14,17 @@ export function defaultCard(context,request=fetch,locks=navigator.locks){
     if(!list.ok)throw Error('无法读取酒馆角色列表');
     if(!find(await list.json())){
       const icon=await request(new URL('./gameHelperRe.png',import.meta.url));
-      if(!icon.ok)throw Error('无法读取 gameHelperRe 头像');
+      if(!icon.ok)throw Error('无法读取 默认角色卡头像');
       const form=new FormData();
       form.set('ch_name',name);
       form.set('avatar',await icon.blob(),name+'.png');
       const res=await request('/api/characters/create',{method:'POST',
         headers:ctx.getRequestHeaders({omitContentType:true}),body:form});
-      if(!res.ok)throw Error('无法创建 gameHelperRe 角色卡');
+      if(!res.ok)throw Error('无法创建 默认角色卡');
     }
     await ctx.getCharacters();
     const card=find(context().characters);
-    if(!card)throw Error('酒馆未加载 gameHelperRe，请刷新酒馆');
+    if(!card)throw Error('酒馆未加载默认角色卡，请刷新酒馆');
     return card;
   }
   return ()=>{

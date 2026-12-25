@@ -1,3 +1,4 @@
+import {displayName} from './project-name.js';
 import {pluginId} from './environment.js';
 import {paged,pageKeys,planPages,unpackPages} from './json-pages.js';
 const prefix=pluginId+'-';
@@ -228,7 +229,7 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
       if(!/^(airp\.[a-zA-Z]+|rpcore\.(stream|ambienceGap)|settings|activeId|\/mods|\/characters)$/.test(key))
         throw Error('未知偏好项');
       if(previous&&JSON.stringify(current?.[key]??null)!==JSON.stringify(previous[key]??null))
-        throw Error('酒馆配置已在其他窗口更新，请刷新AIRP');
+        throw Error(`酒馆配置已在其他窗口更新，请刷新${displayName}`);
       next[key]=item;
     }
     await upload(name,next);

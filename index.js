@@ -1,3 +1,4 @@
+import {displayName} from './project-name.js';
 import {defaultCard,tavernInfo} from './default-card.js';
 import {selected_world_info,world_info,METADATA_KEY} from '/scripts/world-info.js';
 import {user_avatar} from '/scripts/personas.js';
@@ -6,6 +7,7 @@ import {characterBinding,recoverCharacter} from './character.js';
 import {generationSettings,requestObserver} from './request-trace.js';
 import {readGeneration} from './response.js';
 import {pluginId,webBase} from './environment.js';
+import {launcherFor} from './launcher.js';
 import {shared} from './shared.js';
 import {tavernPlayer} from './player.js';
 import {mountUpdates} from './updates.js';
@@ -45,7 +47,7 @@ const ctx=SillyTavern.getContext();
 registerMacros(ctx);
 let updates;
 ctx.eventSource.on(ctx.eventTypes.APP_READY,()=>{
-  if(pluginId==='gameHelperRe')updates=mountUpdates(context,saveSettings);
+  if(pluginId==='gameHelperRe')updates=mountUpdates(context,saveSettings,launcher.panel);
   void install().catch(e=>toastr.error(e.message));
   if(player.restore())openGame();
 });
@@ -54,8 +56,10 @@ button.className='list-group-item flex-container flexGap5 interactable';
 button.id=pluginId+'-entry';
 button.tabIndex=0;
 button.setAttribute('role','button');
-button.innerHTML='<div class="fa-solid fa-dice-d20 extensionsMenuExtensionButton"></div><span>'+pluginId+'</span>';
+button.innerHTML='<div class="fa-solid fa-dice-d20 extensionsMenuExtensionButton"></div><span></span>';
+button.lastElementChild.textContent=displayName+(pluginId.endsWith('_debug')?'_debug':'');
 function showGame(){
+  launcher.close();
   player.open();
   void binding.select().catch(e=>toastr.error(e.message));
 }
@@ -72,6 +76,7 @@ function openGame(){
     mounted=false;
   }).catch(e=>toastr.error(e.message));
 }
+export const launcher=launcherFor(pluginId,openGame);
 button.onclick=openGame;
 window.addEventListener('message',handleMessage);
 button.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();button.click()}};
@@ -99,7 +104,7 @@ async function sessionGrant(value){
   const ctx=context();
   const name=pluginId+'.session';
   if(value!==undefined){
-    if(value&&!/^gh1\.[\w-]+$/.test(value))throw Error('无效的AIRP登录凭据');
+    if(value&&!/^gh1\.[\w-]+$/.test(value))throw Error(`无效的${displayName}登录凭据`);
     if(value)ctx.extensionSettings[name]=value;
     else delete ctx.extensionSettings[name];
     await saveSettings();
@@ -112,6 +117,11 @@ async function formatStory({text,depth,isEdit,card}){
 }
 function handleMessage(event){
   if(!player.accepts(event))return;
+  if(event.data?.type==='assa:launcher'&&event.ports[0]){
+    event.ports[0].postMessage({enabled:launcher.enabled(event.data.enabled)});
+    event.ports[0].close();
+    return;
+  }
   const port=event.ports[0];
   if(!port)return;
   if(event.data?.type==='assa:pluginUpdate'){

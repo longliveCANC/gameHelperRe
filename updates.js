@@ -1,3 +1,4 @@
+import {displayName} from './project-name.js';
 import {webBase} from './environment.js';
 const official=/^https:\/\/(?:github\.com\/longliveCANC\/gameHelperRe|gitee\.com\/longlivecanc\/game-helper-re)(?:\.git)?\/?$/i;
 // SillyTavern derives the install folder from the repository URL, not display_name.
@@ -58,14 +59,15 @@ export function pluginUpdates({context,saveSettings,scope,request=fetch,notify,v
   return {run,snapshot};
 }
 
-export function mountUpdates(context,saveSettings){
+export function mountUpdates(context,saveSettings,panel){
   const box=document.createElement('details');
-  box.innerHTML=`<summary>gameHelperRe <span></span></summary>
-    <label class="checkbox_label"><input type="checkbox">启动酒馆时自动更新</label>
-    <button type="button" class="menu_button">检查更新</button>
-    <button type="button" class="menu_button">立即更新</button>
+  box.innerHTML=`<summary>正式版更新 <span></span></summary>
+    <label><input type="checkbox">启动酒馆时自动更新</label>
+    <button type="button">检查更新</button>
+    <button type="button">立即更新</button>
     <div role="status"></div>`;
-  document.querySelector('#extensions_settings')?.append(box);
+  box.open=true;
+  panel.append(box);
   const auto=box.querySelector('input'),[check,install]=box.querySelectorAll('button');
   const status=box.querySelector('[role=status]');
   const messages={idle:'',available:'发现新版本',latest:'已是最新版本',installed:'更新完成，请刷新酒馆生效'};
@@ -93,8 +95,8 @@ export function mountUpdates(context,saveSettings){
   readVersion(new URL('./manifest.json',import.meta.url))
     .then(version=>{box.querySelector('span').textContent='v'+version}).catch(()=>{});
   if(service.snapshot().auto)void service.run('install').then(({state,error})=>{
-    if(state==='installed')toastr.success('gameHelperRe 已更新，请刷新酒馆生效');
-    else if(error)toastr.warning('gameHelperRe · '+error);
+    if(state==='installed')toastr.success(`${displayName} 已更新，请刷新酒馆生效`);
+    else if(error)toastr.warning(`${displayName} · `+error);
   });
   return service;
 }
