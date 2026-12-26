@@ -241,6 +241,29 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
     return previous===null?next:true;
   }
   return async({action,id,save,previous,key,value,includeSave,limit})=>{
+    if(action==='homeFile'){
+      if(typeof key!=='string'||!/^[a-z0-9_-][a-z0-9_.-]{0,95}$/i.test(key))throw Error('无效首页资源名');
+      const name=prefix+'home-'+key+'.bin';
+      // A single file keeps the URL, timestamp and body together across concurrent refreshes.
+      if(value!==undefined){
+        const {blob,key:url,saved}=value;
+        if(!(blob instanceof Blob)||!blob.size||typeof url!=='string'||!Number.isFinite(saved))
+          throw Error('无效首页资源');
+        const header=new TextEncoder().encode(JSON.stringify([url,saved,blob.type,blob.size]));
+        const length=new DataView(new ArrayBuffer(4));
+        length.setUint32(0,header.length);
+        return upload(name,new Uint8Array(await new Blob([length,header,blob]).arrayBuffer()));
+      }
+      const res=await request('/user/files/'+name,{cache:'no-store',redirect:'error'});
+      if(!res.ok)return;
+      const data=await res.blob();
+      if(data.size<4)return;
+      const offset=4+new DataView(await data.slice(0,4).arrayBuffer()).getUint32(0);
+      if(offset>=data.size)return;
+      const [url,saved,type,size]=JSON.parse(await data.slice(4,offset).text());
+      if(data.size-offset===size)return {key:url,saved,blob:data.slice(offset,data.size,type)};
+      return;
+    }
     if(action==='preferences')return exclusive(()=>preferences(value,previous));
     if(action==='latest')return exclusive(()=>latest(includeSave));
     if(action==='list')return ids();
