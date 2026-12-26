@@ -19,7 +19,7 @@ import {registerMacros} from './macros.js';
 
 const fetchGeneration=shared.fetchGeneration??=requestObserver(globalThis);
 const context=()=>SillyTavern.getContext();
-const install=shared.install??=defaultCard(context);
+const install=shared.install??=defaultCard(context,fetch,navigator.locks,()=>world_info);
 const binding=shared.binding??=characterBinding(context,()=>isGenerating()||document.querySelector('#curEditTextarea,.reasoning_edit_textarea'),install);
 async function openingPlayer(){
   const {name1,powerUserSettings}=context();
