@@ -1,3 +1,4 @@
+import {mountConfigReset} from './reset-config.js';
 import {displayName} from './project-name.js';
 import {shared} from './shared.js';
 
@@ -145,5 +146,11 @@ function createLauncher(){
 export function launcherFor(id,open){
   const launcher=shared.launcher??=createLauncher();
   launcher.add(id,open);
+  if(!launcher.tools){
+    launcher.tools=document.createElement('details');
+    launcher.tools.innerHTML='<summary>调试工具</summary>';
+    launcher.panel.append(launcher.tools);
+  }
+  mountConfigReset(launcher.tools);
   return launcher;
 }

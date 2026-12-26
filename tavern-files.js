@@ -65,15 +65,7 @@ async function imageType(blob){
   if(String.fromCharCode(...b.slice(0,4))==='RIFF'&&String.fromCharCode(...b.slice(8))==='WEBP')return 'image/webp';
 }
 
-export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
-  // Web Locks are unavailable over plain HTTP on a LAN. Serialize writes within this opener.
-  let queue=Promise.resolve();
-  function exclusive(work){
-    if(locks)return locks.request(pluginId+':files',work);
-    const task=queue.then(work);
-    queue=task.catch(()=>{});
-    return task;
-  }
+export function tavernFileIO(headers,request){
   async function load(name){
     const res=await request('/user/files/'+name,{cache:'no-store',redirect:'error'});
     if(res.status===404)return;
@@ -87,6 +79,19 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
     const {path}=await res.json();
     if(path!=='user/files/'+name&&path!=='/user/files/'+name)throw Error('酒馆未确认存档路径');
   }
+  return {load,upload};
+}
+
+export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
+  // Web Locks are unavailable over plain HTTP on a LAN. Serialize writes within this opener.
+  let queue=Promise.resolve();
+  function exclusive(work){
+    if(locks)return locks.request(pluginId+':files',work);
+    const task=queue.then(work);
+    queue=task.catch(()=>{});
+    return task;
+  }
+  const {load,upload}=tavernFileIO(headers,request);
   async function ids(){
     const data=await load(index);
     if(data===undefined)return [];
