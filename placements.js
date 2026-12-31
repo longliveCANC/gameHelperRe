@@ -16,7 +16,17 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
   // Both must carry the same opaque positions until the final request.
   async function scan(work,isCurrent=()=>true){
     const {eventSource,eventTypes}=ctx;
-    const {WORLDINFO_ENTRIES_LOADED:loaded}=eventTypes;
+    const {WORLDINFO_ENTRIES_LOADED:loaded,WORLD_INFO_ACTIVATED:activated}=eventTypes;
+    // Native WI ignores depth outside @D. Give snapshot sorters the same
+    // semantics for both sources without touching the original entries.
+    function normalizeDepth(entries){
+      if(!isCurrent()||!entries.some(e=>e.world===world))return;
+      eventSource.removeListener(activated,normalizeDepth);
+      for(const [i,entry] of entries.entries()){
+        if(entry.position===positions.atDepth||entry.depth===template.depth)continue;
+        entries[i]={...entry,depth:template.depth};
+      }
+    }
     // A listener may load lore again while handling this event. Claim the outer
     // payload before other listeners run, but add our markers after they finish.
     let target;
@@ -27,6 +37,7 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
       if(data!==target||!isCurrent())return;
       detach();
       add(data);
+      if(activated)eventSource.makeFirst(activated,normalizeDepth);
     }
     function detach(){
       eventSource.removeListener(loaded,claim);
@@ -45,6 +56,7 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
       return await work();
     }finally{
       if(slots.length)detach();
+      if(activated&&slots.length)eventSource.removeListener(activated,normalizeDepth);
       if(meta.timedWorldInfo===temporary){
         if(previous===undefined)delete meta.timedWorldInfo;
         else meta.timedWorldInfo=previous;
