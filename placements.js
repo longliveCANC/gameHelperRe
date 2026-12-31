@@ -5,7 +5,9 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
   function add({globalLore}){
     for(const slot of slots){
       globalLore.push({...structuredClone(template),world,uid:slot.uid,content:slot.marker,constant:true,
-        position:positions[slot.position],role:roles[slot.role.toUpperCase()],depth:slot.depth,
+        position:positions[slot.position],role:roles[slot.role.toUpperCase()],
+        // Presets may sort by depth before order. Only @D owns a depth override.
+        ...slot.position==='atDepth'&&{depth:slot.depth},
         order:slot.order,outletName:slot.outlet,excludeRecursion:true,preventRecursion:true,
         ignoreBudget:true,useProbability:false,disable:false});
     }
