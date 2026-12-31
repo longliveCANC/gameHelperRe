@@ -11,20 +11,33 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
     }
   }
   async function scan(work){
-    if(!slots.length)return work();
     const event=ctx.eventTypes.WORLDINFO_ENTRIES_LOADED;
-    ctx.eventSource.on(event,add);
-    try{return await work()}finally{ctx.eventSource.removeListener(event,add)}
+    // A real WI scan emits WORLD_INFO_ACTIVATED and updates timers on the open chat.
+    // AIRP has its own history, so neither read nor advance that chat's timers.
+    const meta=ctx.chatMetadata;
+    const previous=meta.timedWorldInfo;
+    meta.timedWorldInfo={};
+    if(slots.length)ctx.eventSource.on(event,add);
+    try{return await work()}finally{
+      if(slots.length)ctx.eventSource.removeListener(event,add);
+      if(previous===undefined)delete meta.timedWorldInfo;
+      else meta.timedWorldInfo=previous;
+    }
   }
   function replace(messages){
     const found=new Set();
-    for(const message of messages){
-      if(typeof message.content!=='string')continue;
+    function expand(text){
       for(const {marker,content} of slots){
-        if(!message.content.includes(marker))continue;
+        if(!text.includes(marker))continue;
         found.add(marker);
-        message.content=message.content.replaceAll(marker,()=>content);
+        text=text.replaceAll(marker,()=>content);
       }
+      return text;
+    }
+    for(const message of messages){
+      if(typeof message.content==='string')message.content=expand(message.content);
+      else if(Array.isArray(message.content))for(const part of message.content)
+        if(part.type==='text'&&typeof part.text==='string')part.text=expand(part.text);
     }
     const missing=slots.filter(s=>!found.has(s.marker));
     if(missing.length)throw Error('酒馆没有保留插入位置，请检查预设或锚点：'+missing.map(s=>s.outlet||s.position).join('、'));

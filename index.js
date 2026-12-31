@@ -152,10 +152,16 @@ function handleMessage(event){
   const extended=event.data.requestDetails===true;
   const progress=event.data.requestProgress?phase=>port.postMessage({type:'progress',phase}):undefined;
   const abort=new AbortController();
-  let phase='render',params,timer,card;
+  let phase='render',params,timer,card,end;
   function close(){
+    if(phase==='closed')return;
+    const completed=phase==='complete';
+    phase='closed';
     window.removeEventListener('pagehide',close);
-    clearTimeout(timer);abort.abort();port.close();
+    clearTimeout(timer);
+    if(!completed)abort.abort();
+    port.close();
+    end?.();
   }
   window.addEventListener('pagehide',close,{once:true});
   port.onmessage=async({data:{type,payload,timeout}})=>{
@@ -168,14 +174,19 @@ function handleMessage(event){
       if(type==='render'){
         card=await binding.select(payload.card);
         if(!card)throw Error('请在酒馆选择单个角色');
-        const result=await render(payload);
+        const result=await render(payload,abort.signal);
+        end=result.end;
+        if(abort.signal.aborted)return end();
         binding.verify(card);
         params=result.params;
         phase='generate';
         port.postMessage({...result.rendered,card});
       }else{
         binding.verify(card);
-        port.postMessage(await generate(params,payload,port,abort.signal,debug,progress,extended));
+        const result=await generate(params,payload,port,abort.signal,debug,progress,extended);
+        if(abort.signal.aborted)return;
+        port.postMessage(result);
+        phase='complete';
         close();
       }
     }catch(error){

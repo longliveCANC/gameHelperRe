@@ -11,7 +11,8 @@ import {MacrosParser} from '/scripts/macros.js';
 import {bindLastUserMessage,expandLegacy} from './macros.js';
 import {shared} from './shared.js';
 
-export async function render({history,ranges,bounds,timing,lastUserMessage,variables,reserve,tools,placements=[]}){
+export async function render({history,ranges,bounds,timing,lastUserMessage,variables,reserve,tools,placements=[]},signal){
+  signal.throwIfAborted();
   const ctx=SillyTavern.getContext();
   if(shared.rendering||isGenerating())throw Error('酒馆正在生成，请稍后再试');
   if(ctx.mainApi!=='openai')throw Error('请在酒馆选择聊天补全接口');
@@ -28,9 +29,22 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
   if(typeof latest!=='string')throw Error('酒馆未收到本轮玩家消息');
   let restoreMessage=bindLastUserMessage(ctx,MacrosParser,latest);
   const originalCalling=settings.function_calling;
+  const {eventSource,eventTypes}=ctx;
+  // The private turn port owns the generation until its response, timeout or cancellation.
+  function end(){
+    shared.rendering=false;
+    void eventSource.emit(eventTypes.GENERATION_ENDED,ctx.chat.length);
+  }
+  let ready=false;
   shared.rendering=true;
   shared.snapshot=variables;
   try{
+    // Isolate the open chat before listeners install prompts for this generation.
+    for(const key of Object.keys(prompts))delete prompts[key];
+    await eventSource.emit(eventTypes.GENERATION_STARTED,'normal',{signal},false);
+    signal.throwIfAborted();
+    await eventSource.emit(eventTypes.GENERATION_AFTER_COMMANDS,'normal',{signal},false);
+    signal.throwIfAborted();
     const records=historyLayout({history,ranges,bounds,timing},(text,parts)=>promptStory(text,parts,ctx));
     const processed=records.current;
     if(processed.action!==undefined&&processed.action!==latest){
@@ -41,8 +55,6 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
     settings.function_calling=true;
     const world=[...placements,...records.placements];
     const slots=worldSlots(ctx,world,{template:newWorldInfoEntryTemplate,positions:world_info_position,roles});
-    // Do not copy memory, vectors or depth injections from the open tavern chat.
-    for(const key of Object.keys(prompts))delete prompts[key];
     for(const [key,items] of slots.outlets)
       ctx.setExtensionPrompt(ids.CUSTOM_WI_OUTLET(key),items.join('\n'),positions.NONE,0);
     const card=ctx.getCharacterCardFields();
@@ -58,11 +70,13 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
     const budget=settings.openai_max_context-settings.openai_max_tokens;
     const reserved=await ctx.getTokenCountAsync(JSON.stringify({reserve,tools,placements:world,records:records.direct}));
     if(reserved>=budget)throw Error('历史、引擎状态和工具超过酒馆上下文预算');
-    const wi=await slots.scan(()=>ctx.getWorldInfoPrompt(scan,budget-reserved,true,{
+    signal.throwIfAborted();
+    const wi=await slots.scan(()=>ctx.getWorldInfoPrompt(scan,budget-reserved,false,{
       personaDescription:card.persona,characterDescription:card.description,
       characterPersonality:card.personality,characterDepthPrompt:card.charDepthPrompt,
       scenario:card.scenario,creatorNotes:card.creatorNotes,trigger:'normal',
     }));
+    signal.throwIfAborted();
     if(slots.note){
       const meta=ctx.chatMetadata??{};
       const note=saved['2_floating_prompt'];
@@ -84,30 +98,43 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
       if(e.position===wi_anchor_position.before)examples.unshift(...extra);
       else examples.push(...extra);
     }
-    const [messages]=await prepareOpenAIMessages({
+    // prepareOpenAIMessages emits CHAT_COMPLETION_PROMPT_READY itself.
+    const [prompt]=await prepareOpenAIMessages({
       name2:ctx.name2,charDescription:card.description,charPersonality:card.personality,
       scenario:card.scenario,worldInfoBefore:wi.worldInfoBefore,worldInfoAfter:wi.worldInfoAfter,
       extensionPrompts:prompts,bias:'',type:'normal',quietPrompt:'',cyclePrompt:'',
       systemPromptOverride:card.system,jailbreakPromptOverride:card.jailbreak,
       messages:setOpenAIMessages(entries),messageExamples:setOpenAIMessageExamples(examples),
     },false);
-    if(!messages?.some(m=>m.role==='user'))throw Error('酒馆预设未保留玩家输入，请检查聊天历史与上下文长度');
+    signal.throwIfAborted();
+    const data={prompt};
+    await eventSource.emit(eventTypes.GENERATE_AFTER_DATA,data,false);
+    signal.throwIfAborted();
+    const {generate_data:params}=await createGenerationParameters({...settings,function_calling:true,n:1},model,'normal',data.prompt);
+    signal.throwIfAborted();
+    await eventSource.emit(eventTypes.CHAT_COMPLETION_SETTINGS_READY,params);
+    signal.throwIfAborted();
+    // Listeners can replace the entire array. Only expand AIRP slots after tavern templates finish.
+    const {messages}=params;
+    if(!Array.isArray(messages)||!messages.some(m=>m.role==='user'))throw Error('酒馆预设未保留玩家输入，请检查聊天历史与上下文长度');
     slots.replace(messages);
     if(!pu.experimental_macro_engine)for(const m of messages)m.content=expandLegacy(m.content,variables);
-    const assembled=records.insert(messages);
+    params.messages=records.insert(messages);
     const fixed=await ctx.getTokenCountAsync(JSON.stringify({reserve,tools}));
-    if(await ctx.getTokenCountAsync(JSON.stringify(assembled))>budget-fixed)
+    if(await ctx.getTokenCountAsync(JSON.stringify(params.messages))>budget-fixed)
       throw Error('酒馆上下文空间不足，请提高上限或精简预设');
+    signal.throwIfAborted();
     if(SillyTavern.getContext().characterId!==ctx.characterId||ctx.getChatCompletionModel()!==model||
-      settings.chat_completion_source!==source)throw Error('酒馆角色或模型已切换，请重新提交');
-    const {generate_data}=await createGenerationParameters({...settings,function_calling:true},model,'normal',assembled);
-    return {params:generate_data,rendered:{messages:generate_data.messages,model,source,placed:placements.length}};
+      settings.chat_completion_source!==source||params.model!==model||params.chat_completion_source!==source)
+      throw Error('酒馆角色或模型已切换，请重新提交');
+    ready=true;
+    return {params,end,rendered:{messages:params.messages,model,source,placed:placements.length}};
   }finally{
     for(const key of Object.keys(prompts))delete prompts[key];
     Object.assign(prompts,saved);
     shared.snapshot=undefined;
     settings.function_calling=originalCalling;
-    shared.rendering=false;
     restoreMessage();
+    if(!ready)end();
   }
 }

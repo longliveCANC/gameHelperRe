@@ -1,4 +1,6 @@
-// The game can request only public NetEase metadata, never an arbitrary destination.
+import {cacheDefaults,musicStore} from './music-cache.js';
+
+// Only public NetEase metadata and audio hosts are allowed.
 const endpoints={
   search:'https://music.163.com/api/search/get/web',
   player:'https://music.163.com/api/song/enhance/player/url',
@@ -15,12 +17,12 @@ export function musicURL(action,params){
   return url.href;
 }
 
-async function proxy(url){
+async function proxy(url,timeout=4000){
   return fetch('/proxy/'+encodeURIComponent(url),{
     // Tavern checks its session before /proxy. Do not pass HTTP Basic credentials upstream.
     mode:'same-origin',credentials:'same-origin',headers:{Authorization:''},
     referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',
-    signal:AbortSignal.timeout(4000)
+    signal:AbortSignal.timeout(timeout)
   });
 }
 
@@ -141,7 +143,25 @@ async function locate(preview){
 }
 
 export async function tavernMusic({action,params},preview=previewConfig){
+  if(action==='cache')return musicStore(params);
   if(!local())return {state:'remote'};
+  if(action==='audio'){
+    const url=new URL(params.url);
+    if(url.protocol!=='https:'||!url.hostname.endsWith('.music.126.net')||url.port||url.username||url.password)
+      throw Error('音乐地址无效');
+    const response=await proxy(url.href,cacheDefaults.timeoutMs);
+    if(response.status!==200)throw Error('音乐下载失败');
+    const parts=[];
+    let size=0;
+    for await(const part of response.body){
+      size+=part.byteLength;
+      if(size>cacheDefaults.maxBytes)throw Error('资源过大');
+      parts.push(part);
+    }
+    const length=Number(response.headers.get('content-length'));
+    if(!response.headers.has('content-encoding')&&length&&size!==length)throw Error('资源下载不完整');
+    return new Blob(parts,{type:response.headers.get('content-type')??''});
+  }
   if(action==='status')return checkProxy();
   if(action==='locate')return locate(preview);
   const response=await proxy(musicURL(action,params));

@@ -26,7 +26,7 @@ async function batch(items,work){
 }
 
 // The standalone extension mirrors backend/saves/summary.js without importing engine files.
-function saveSummary({floors,config}){
+function saveSummary({floors,config={}}){
   const reply=floors.findLast(f=>typeof f?.reply==='string'&&f.reply.trim())?.reply??'';
   const excerpt=reply.split(/\r?\n/).map(p=>p.trim()).filter(Boolean).slice(0,2).join('\n');
   // Keep switches only. Preset text, provider settings and nested data stay in the save.
@@ -37,7 +37,10 @@ function saveSummary({floors,config}){
 
 // Keep only the two preview version lists. Resolve their selections when the row is opened.
 function saveCard(save,bytes){
-  const {id,state,config,floors,created,title}=save;
+  const {id,config={},floors,created,title}=save;
+  if(!Array.isArray(floors))throw Error('存档楼层 floors 缺失或格式错误');
+  const current=save.worlds?.当前;
+  const state=(current==null?save.state:save.state?.[current])??{};
   const place=state.live?.当前位置,player=config.playerName;
   const character=player||Object.keys(state.profile??{}).find(name=>state.profile[name]?.类型==='角色');
   const assets=refs=>Array.isArray(refs)?refs.map(v=>v?.asset).filter(valid):valid(refs)?[refs]:[];
@@ -162,13 +165,17 @@ export function tavernFiles(headers,{request=fetch,locks=navigator.locks}={}){
         changed=true;
         if(id===pointer?.id&&lastCard?.id===id&&lastCard.updated===pointer.updated)row=lastCard;
         else{
-          row=await readCard(id);
+          try{row=await readCard(id)}
+          catch(error){
+            items.push({id,number:i+1,readError:error.message,updated:0,created:0});
+            continue;
+          }
           if(!row)continue;
         }
       }
       items.push({...row,number:i+1});
     }
-    if(changed){
+    if(changed&&!items.some(item=>item.readError)){
       try{
         await upload(catalog,{version:catalogVersion,items});
         if(pointer?.dirty)await upload(recent,{id:pointer.id,updated:pointer.updated});
