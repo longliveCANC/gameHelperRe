@@ -10,18 +10,54 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
         ignoreBudget:true,useProbability:false,disable:false});
     }
   }
-  async function scan(work){
-    const event=ctx.eventTypes.WORLDINFO_ENTRIES_LOADED;
+  // SillyTavern has already assembled the prompt when it publishes this separate array.
+  // Presets can snapshot it immediately and rebuild the request without using our messages.
+  function exposeContent(entries){
+    for(const [index,entry] of entries.entries()){
+      if(entry.world!==world)continue;
+      const slot=slots[entry.uid];
+      if(slot&&entry.content===slot.marker)entries[index]={...entry,content:slot.content};
+    }
+  }
+  async function scan(work,isCurrent=()=>true){
+    const {eventSource,eventTypes}=ctx;
+    const {WORLDINFO_ENTRIES_LOADED:loaded,WORLD_INFO_ACTIVATED:activated}=eventTypes;
+    // A listener may load lore again while handling this event. Claim the outer
+    // payload before other listeners run, but add our markers after they finish.
+    let target;
+    function claim(data){
+      if(!target&&isCurrent())target=data;
+    }
+    function insert(data){
+      if(data!==target||!isCurrent())return;
+      detach();
+      add(data);
+      eventSource.makeFirst(activated,exposeContent);
+    }
+    function detach(){
+      eventSource.removeListener(loaded,claim);
+      eventSource.removeListener(loaded,insert);
+    }
     // A real WI scan emits WORLD_INFO_ACTIVATED and updates timers on the open chat.
     // AIRP has its own history, so neither read nor advance that chat's timers.
     const meta=ctx.chatMetadata;
     const previous=meta.timedWorldInfo;
-    meta.timedWorldInfo={};
-    if(slots.length)ctx.eventSource.on(event,add);
-    try{return await work()}finally{
-      if(slots.length)ctx.eventSource.removeListener(event,add);
-      if(previous===undefined)delete meta.timedWorldInfo;
-      else meta.timedWorldInfo=previous;
+    const temporary=meta.timedWorldInfo={};
+    try{
+      if(slots.length){
+        eventSource.makeFirst(loaded,claim);
+        eventSource.on(loaded,insert);
+      }
+      return await work();
+    }finally{
+      if(slots.length){
+        detach();
+        eventSource.removeListener(activated,exposeContent);
+      }
+      if(meta.timedWorldInfo===temporary){
+        if(previous===undefined)delete meta.timedWorldInfo;
+        else meta.timedWorldInfo=previous;
+      }
     }
   }
   function replace(messages){

@@ -70,13 +70,22 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
     const budget=settings.openai_max_context-settings.openai_max_tokens;
     const reserved=await ctx.getTokenCountAsync(JSON.stringify({reserve,tools,placements:world,records:records.direct}));
     if(reserved>=budget)throw Error('历史、引擎状态和工具超过酒馆上下文预算');
-    signal.throwIfAborted();
+    function sameChat(){
+      const active=SillyTavern.getContext();
+      return !active.groupId&&active.characterId===ctx.characterId&&active.chatId===ctx.chatId;
+    }
+    const canScan=()=>!signal.aborted&&!isGenerating()&&sameChat();
+    function checkScan(){
+      signal.throwIfAborted();
+      if(!canScan())throw Error('酒馆正在生成或已切换聊天，请稍后重试');
+    }
+    checkScan();
     const wi=await slots.scan(()=>ctx.getWorldInfoPrompt(scan,budget-reserved,false,{
       personaDescription:card.persona,characterDescription:card.description,
       characterPersonality:card.personality,characterDepthPrompt:card.charDepthPrompt,
       scenario:card.scenario,creatorNotes:card.creatorNotes,trigger:'normal',
-    }));
-    signal.throwIfAborted();
+    }),canScan);
+    checkScan();
     if(slots.note){
       const meta=ctx.chatMetadata??{};
       const note=saved['2_floating_prompt'];
@@ -124,7 +133,7 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
     if(await ctx.getTokenCountAsync(JSON.stringify(params.messages))>budget-fixed)
       throw Error('酒馆上下文空间不足，请提高上限或精简预设');
     signal.throwIfAborted();
-    if(SillyTavern.getContext().characterId!==ctx.characterId||ctx.getChatCompletionModel()!==model||
+    if(!sameChat()||ctx.getChatCompletionModel()!==model||
       settings.chat_completion_source!==source||params.model!==model||params.chat_completion_source!==source)
       throw Error('酒馆角色或模型已切换，请重新提交');
     ready=true;
