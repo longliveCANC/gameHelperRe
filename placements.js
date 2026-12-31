@@ -10,17 +10,11 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
         ignoreBudget:true,useProbability:false,disable:false});
     }
   }
-  // WI has already been sorted. Only real tavern entries belong in a preset's
-  // activation snapshot, never AIRP text or its temporary ordering markers.
-  function removeSlots(entries){
-    for(let i=entries.length-1;i>=0;i--){
-      const entry=entries[i];
-      if(entry.world===world&&entry.content===slots[entry.uid]?.marker)entries.splice(i,1);
-    }
-  }
+  // Presets can rebuild from either the activation array or the prompt.
+  // Both must carry the same opaque positions until the final request.
   async function scan(work,isCurrent=()=>true){
     const {eventSource,eventTypes}=ctx;
-    const {WORLDINFO_ENTRIES_LOADED:loaded,WORLD_INFO_ACTIVATED:activated}=eventTypes;
+    const {WORLDINFO_ENTRIES_LOADED:loaded}=eventTypes;
     // A listener may load lore again while handling this event. Claim the outer
     // payload before other listeners run, but add our markers after they finish.
     let target;
@@ -31,7 +25,6 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
       if(data!==target||!isCurrent())return;
       detach();
       add(data);
-      eventSource.makeFirst(activated,removeSlots);
     }
     function detach(){
       eventSource.removeListener(loaded,claim);
@@ -49,10 +42,7 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
       }
       return await work();
     }finally{
-      if(slots.length){
-        detach();
-        eventSource.removeListener(activated,removeSlots);
-      }
+      if(slots.length)detach();
       if(meta.timedWorldInfo===temporary){
         if(previous===undefined)delete meta.timedWorldInfo;
         else meta.timedWorldInfo=previous;
@@ -63,47 +53,51 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
   // Keep the last complete tavern layout. Never guess a new position for
   // a removed outlet, example, author note, depth or character boundary.
   let intact;
+  function* fields(messages){
+    for(const message of messages){
+      if(typeof message.content==='string')yield [message,'content'];
+      else if(Array.isArray(message.content))for(const part of message.content)
+        if(part.type==='text'&&typeof part.text==='string')yield [part,'text'];
+      for(const call of message.tool_calls??[])
+        if(typeof call.function?.arguments==='string')yield [call.function,'arguments'];
+    }
+  }
   function missing(chat){
     const found=new Set();
-    for(const message of chat){
-      const parts=Array.isArray(message.content)?message.content.map(p=>p.text):[message.content];
-      for(const text of parts)if(typeof text==='string')
-        for(const [marker] of text.matchAll(pattern))found.add(marker);
-    }
+    for(const [obj,key] of fields(chat))
+      for(const [marker] of obj[key].matchAll(pattern))found.add(marker);
     return slots.filter(slot=>!found.has(slot.marker));
   }
   function remember({chat}){
     if(slots.length&&Array.isArray(chat)&&!missing(chat).length)intact=structuredClone(chat);
   }
-  function replace(messages,fill=slot=>slot.content){
+  function replace(messages,expand){
     const absent=missing(messages);
     if(absent.length)throw Error('酒馆没有保留插入位置，请检查预设或锚点：'+absent.map(s=>s.outlet||s.position).join('、'));
-    for(const message of messages){
-      const expand=text=>text.replace(pattern,(marker,index)=>
-        slots[index]?.marker===marker?fill(slots[index],message):marker);
-      if(typeof message.content==='string')message.content=expand(message.content);
-      else if(Array.isArray(message.content))for(const part of message.content)
-        if(part.type==='text'&&typeof part.text==='string')part.text=expand(part.text);
+    for(const [obj,key] of fields(messages)){
+      const text=obj[key];
+      if(!text.includes(world))continue;
+      // A script can serialize its own tool results. Escape only the inserted
+      // value so the script's JSON structure and formatting stay intact.
+      let json=false;
+      try{JSON.parse(text);json=true}catch{/* ordinary prompt text */}
+      obj[key]=text.replace(pattern,(marker,index)=>{
+        const slot=slots[index];
+        if(slot?.marker!==marker)return marker;
+        const value=expand?expand(slot.content):slot.content;
+        return json?JSON.stringify(value).slice(1,-1):value;
+      });
     }
   }
   function separate(prompt,expand){
-    const source=intact&&missing(prompt).length?intact:prompt;
-    const messages=structuredClone(source),clean=structuredClone(source),anchors=new Set();
-    replace(messages);
-    replace(clean,(_,message)=>{anchors.add(message);return ''});
-    if(expand)for(const group of [messages,clean])for(const m of group)m.content=expand(m.content);
-    const tavern=clean.filter(m=>!anchors.has(m)||typeof m.content!=='string'||m.content.trim());
+    const tavern=structuredClone(intact&&missing(prompt).length?intact:prompt);
+    if(expand)for(const m of tavern)m.content=expand(m.content);
+    const messages=structuredClone(tavern);
+    replace(messages,expand);
     function rebuild(processed){
-      // Only restore the exact carrier, with its original role and inline
-      // boundaries. A missing or ambiguous carrier invalidates the rewrite.
-      const result=[...processed],keys=processed.map(m=>JSON.stringify(m));
-      for(const message of anchors){
-        const key=JSON.stringify(message);
-        const index=keys.indexOf(key);
-        if(!tavern.includes(message)||index<0||keys.lastIndexOf(key)!==index||
-          clean.some(m=>m!==message&&JSON.stringify(m)===key))return null;
-        result[index]=messages[clean.indexOf(message)];
-      }
+      if(missing(processed).length)return null;
+      const result=structuredClone(processed);
+      replace(result,expand);
       return result;
     }
     return {messages,tavern,rebuild};
