@@ -17,7 +17,7 @@ import {render} from './render.js';
 import {renderStory} from './story.js';
 import {registerMacros} from './macros.js';
 
-const fetchGeneration=shared.fetchGeneration??=requestObserver(globalThis);
+const fetchGeneration=shared.fetchTurn??=requestObserver(globalThis);
 const context=()=>SillyTavern.getContext();
 const install=shared.install??=defaultCard(context,fetch,navigator.locks,()=>world_info);
 const binding=shared.binding??=characterBinding(context,()=>isGenerating()||document.querySelector('#curEditTextarea,.reasoning_edit_textarea'),install);
@@ -82,7 +82,7 @@ window.addEventListener('message',handleMessage);
 button.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();button.click()}};
 document.querySelector('#extensionsMenu').append(button);
 
-async function generate(params,payload,port,signal,debug,progress,extended){
+async function generate({params,assemble},payload,port,signal,debug,progress,extended){
   const body={...params,messages:payload.messages,tools:payload.tools,tool_choice:payload.tools?.length?'auto':undefined,n:1,
     stream:Boolean(payload.stream&&params.stream)};
   // Only generation controls, never provider URLs, headers, credentials or raw preset data.
@@ -91,7 +91,7 @@ async function generate(params,payload,port,signal,debug,progress,extended){
   const res=await fetchGeneration('/api/backends/chat-completions/generate',{
     method:'POST',headers:SillyTavern.getContext().getRequestHeaders(),
     body:JSON.stringify(body),signal,
-  },debug&&extended&&((request)=>port.postMessage({type:'observedRequest',request})));
+  },debug&&extended&&((request)=>port.postMessage({type:'observedRequest',request})),{assemble,tavern:params.messages});
   if(res.ok)progress?.('connected');
   const result=await readGeneration(res,text=>port.postMessage({type:'text',text}),progress,
     extended?text=>port.postMessage({type:'thinking',text}):undefined,
@@ -152,7 +152,7 @@ function handleMessage(event){
   const extended=event.data.requestDetails===true;
   const progress=event.data.requestProgress?phase=>port.postMessage({type:'progress',phase}):undefined;
   const abort=new AbortController();
-  let phase='render',params,timer,card,end;
+  let phase='render',turn,timer,card;
   function close(){
     if(phase==='closed')return;
     const completed=phase==='complete';
@@ -161,7 +161,7 @@ function handleMessage(event){
     clearTimeout(timer);
     if(!completed)abort.abort();
     port.close();
-    end?.();
+    turn?.end();
   }
   window.addEventListener('pagehide',close,{once:true});
   port.onmessage=async({data:{type,payload,timeout}})=>{
@@ -174,16 +174,14 @@ function handleMessage(event){
       if(type==='render'){
         card=await binding.select(payload.card);
         if(!card)throw Error('请在酒馆选择单个角色');
-        const result=await render(payload,abort.signal);
-        end=result.end;
-        if(abort.signal.aborted)return end();
+        turn=await render(payload,abort.signal);
+        if(abort.signal.aborted)return turn.end();
         binding.verify(card);
-        params=result.params;
         phase='generate';
-        port.postMessage({...result.rendered,card});
+        port.postMessage({...turn.rendered,card});
       }else{
         binding.verify(card);
-        const result=await generate(params,payload,port,abort.signal,debug,progress,extended);
+        const result=await generate(turn,payload,port,abort.signal,debug,progress,extended);
         if(abort.signal.aborted)return;
         port.postMessage(result);
         phase='complete';

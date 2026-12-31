@@ -28,9 +28,9 @@ export function historyLayout({history,bounds,ranges=[],timing},apply){
   return {
     current,placements,direct,
     scan:[...rows.map(r=>r.content),current.content].join('\n\n'),
-    insert(messages){
+    insert(messages,rows=direct){
       const slots=Array.from({length:messages.length+1},()=>[]);
-      for(const {role,content,position,depth} of direct){
+      for(const {role,content,position,depth} of rows){
         const i=position==='start'?0:position==='end'?messages.length:Math.max(0,messages.length-depth);
         slots[i].push({role,content});
       }

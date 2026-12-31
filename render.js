@@ -11,7 +11,7 @@ import {MacrosParser} from '/scripts/macros.js';
 import {bindLastUserMessage,expandLegacy} from './macros.js';
 import {shared} from './shared.js';
 
-export async function render({history,ranges,bounds,timing,lastUserMessage,variables,reserve,tools,placements=[]},signal){
+export async function render({history,ranges,bounds,timing,lastUserMessage,variables,reserve=[],tools,placements=[]},signal){
   signal.throwIfAborted();
   const ctx=SillyTavern.getContext();
   if(shared.rendering||isGenerating())throw Error('酒馆正在生成，请稍后再试');
@@ -107,14 +107,19 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
       if(e.position===wi_anchor_position.before)examples.unshift(...extra);
       else examples.push(...extra);
     }
-    // prepareOpenAIMessages emits CHAT_COMPLETION_PROMPT_READY itself.
-    const [prompt]=await prepareOpenAIMessages({
+    // Remember only positions actually present before a preset replaces the chat.
+    const input={
       name2:ctx.name2,charDescription:card.description,charPersonality:card.personality,
       scenario:card.scenario,worldInfoBefore:wi.worldInfoBefore,worldInfoAfter:wi.worldInfoAfter,
       extensionPrompts:prompts,bias:'',type:'normal',quietPrompt:'',cyclePrompt:'',
       systemPromptOverride:card.system,jailbreakPromptOverride:card.jailbreak,
       messages:setOpenAIMessages(entries),messageExamples:setOpenAIMessageExamples(examples),
-    },false);
+    };
+    let prompt;
+    const readyEvent=eventTypes.CHAT_COMPLETION_PROMPT_READY;
+    eventSource.makeFirst(readyEvent,slots.remember);
+    try{[prompt]=await prepareOpenAIMessages(input,false)}
+    finally{eventSource.removeListener(readyEvent,slots.remember)}
     signal.throwIfAborted();
     const data={prompt};
     await eventSource.emit(eventTypes.GENERATE_AFTER_DATA,data,false);
@@ -126,18 +131,27 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
     // Listeners can replace the entire array. Only expand AIRP slots after tavern templates finish.
     const {messages}=params;
     if(!Array.isArray(messages)||!messages.some(m=>m.role==='user'))throw Error('酒馆预设未保留玩家输入，请检查聊天历史与上下文长度');
-    slots.replace(messages);
-    if(!pu.experimental_macro_engine)for(const m of messages)m.content=expandLegacy(m.content,variables);
-    params.messages=records.insert(messages);
+    const expand=pu.experimental_macro_engine?null:text=>expandLegacy(text,variables);
+    const layout=slots.separate(messages,expand);
+    const rendered=records.insert(layout.messages);
     const fixed=await ctx.getTokenCountAsync(JSON.stringify({reserve,tools}));
-    if(await ctx.getTokenCountAsync(JSON.stringify(params.messages))>budget-fixed)
-      throw Error('酒馆上下文空间不足，请提高上限或精简预设');
-    signal.throwIfAborted();
+    async function checkBudget(messages){
+      if(await ctx.getTokenCountAsync(JSON.stringify(messages))>budget-fixed)
+        throw Error('酒馆上下文空间不足，请提高上限或精简预设');
+      signal.throwIfAborted();
+    }
+    await checkBudget(rendered);
     if(!sameChat()||ctx.getChatCompletionModel()!==model||
       settings.chat_completion_source!==source||params.model!==model||params.chat_completion_source!==source)
       throw Error('酒馆角色或模型已切换，请重新提交');
+    async function assemble(processed,complete){
+      if(JSON.stringify(processed)===JSON.stringify(layout.tavern))return complete;
+      const result=records.insert(layout.rebuild(processed));
+      await checkBudget(result);
+      return records.insert(result,reserve);
+    }
     ready=true;
-    return {params,end,rendered:{messages:params.messages,model,source,placed:placements.length}};
+    return {params:{...params,messages:layout.tavern},end,assemble,rendered:{messages:rendered,model,source,placed:placements.length}};
   }finally{
     for(const key of Object.keys(prompts))delete prompts[key];
     Object.assign(prompts,saved);
