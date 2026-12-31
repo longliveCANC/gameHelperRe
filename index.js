@@ -14,7 +14,7 @@ import {mountUpdates} from './updates.js';
 import {tavernMusic} from './music.js';
 import {tavernFiles} from './tavern-files.js';
 import {render} from './render.js';
-import {renderStory} from './story.js';
+import {promptStory,renderStory} from './story.js';
 import {registerMacros} from './macros.js';
 
 const fetchGeneration=shared.fetchTurn??=requestObserver(globalThis);
@@ -111,8 +111,9 @@ async function sessionGrant(value){
   }
   return ctx.extensionSettings[name]||'';
 }
-async function formatStory({text,depth,isEdit,card}){
+async function formatStory({text,depth,isEdit,card,forPrompt}){
   if(card)binding.verify(card);
+  if(forPrompt)return promptStory(text,[{start:0,end:text.length,role:'assistant',depth:1}],context()).content;
   return renderStory(text,{depth,isEdit,characterOverride:context().name2});
 }
 function handleMessage(event){
@@ -178,7 +179,7 @@ function handleMessage(event){
         if(abort.signal.aborted)return turn.end();
         binding.verify(card);
         phase='generate';
-        port.postMessage({...turn.rendered,card});
+        port.postMessage({...turn.rendered,card,promptRegex:payload.promptRegex===true});
       }else{
         binding.verify(card);
         const result=await generate(turn,payload,port,abort.signal,debug,progress,extended);
