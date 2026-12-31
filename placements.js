@@ -60,73 +60,53 @@ export function worldSlots(ctx,placements,{template,positions,roles}){
     }
   }
   const pattern=new RegExp(world+'-(\\d+)!','g');
-  const placed=new Set();
-  function remember({chat}){
-    for(const message of chat??[]){
+  // Keep the last complete tavern layout. Never guess a new position for
+  // a removed outlet, example, author note, depth or character boundary.
+  let intact;
+  function missing(chat){
+    const found=new Set();
+    for(const message of chat){
       const parts=Array.isArray(message.content)?message.content.map(p=>p.text):[message.content];
       for(const text of parts)if(typeof text==='string')
-        for(const [,index] of text.matchAll(pattern))placed.add(slots[index]);
+        for(const [marker] of text.matchAll(pattern))found.add(marker);
     }
+    return slots.filter(slot=>!found.has(slot.marker));
+  }
+  function remember({chat}){
+    if(slots.length&&Array.isArray(chat)&&!missing(chat).length)intact=structuredClone(chat);
   }
   function replace(messages,fill=slot=>slot.content){
-    const found=new Set();
-    function expand(text,message){
-      return text.replace(pattern,(marker,index)=>{
-        const slot=slots[index];
-        if(slot?.marker!==marker)return marker;
-        found.add(marker);
-        return fill(slot,message);
-      });
-    }
-    for(const message of messages){
-      if(typeof message.content==='string')message.content=expand(message.content,message);
-      else if(Array.isArray(message.content))for(const part of message.content)
-        if(part.type==='text'&&typeof part.text==='string')part.text=expand(part.text,message);
-    }
-    const absent=slots.filter(s=>!found.has(s.marker)&&!placed.has(s));
+    const absent=missing(messages);
     if(absent.length)throw Error('酒馆没有保留插入位置，请检查预设或锚点：'+absent.map(s=>s.outlet||s.position).join('、'));
-    return [...placed].filter(s=>s&&!found.has(s.marker));
+    for(const message of messages){
+      const expand=text=>text.replace(pattern,(marker,index)=>
+        slots[index]?.marker===marker?fill(slots[index],message):marker);
+      if(typeof message.content==='string')message.content=expand(message.content);
+      else if(Array.isArray(message.content))for(const part of message.content)
+        if(part.type==='text'&&typeof part.text==='string')part.text=expand(part.text);
+    }
   }
-  // Keep both views local. A late preset only receives the tavern view.
-  // If it replaces the prompt, replay engine rows in the original WI order.
   function separate(prompt,expand){
-    const messages=structuredClone(prompt),clean=structuredClone(prompt),anchors=new Map();
-    const detached=replace(messages);
-    replace(clean,(slot,message)=>{
-      if(!anchors.has(message))anchors.set(message,[]);
-      anchors.get(message).push(slot);
-      return '';
-    });
+    const source=intact&&missing(prompt).length?intact:prompt;
+    const messages=structuredClone(source),clean=structuredClone(source),anchors=new Set();
+    replace(messages);
+    replace(clean,(_,message)=>{anchors.add(message);return ''});
     if(expand)for(const group of [messages,clean])for(const m of group)m.content=expand(m.content);
     const tavern=clean.filter(m=>!anchors.has(m)||typeof m.content!=='string'||m.content.trim());
     function rebuild(processed){
-      // Keep exact in-message anchors when a preset just adds or reorders messages.
-      const result=[...processed],keys=processed.map(m=>JSON.stringify(m)),missing=new Set(detached);
-      for(const [message,rows] of anchors){
-        const index=keys.indexOf(JSON.stringify(message));
-        if(index<0){
-          for(const row of rows)missing.add(row);
-        }else{
-          keys[index]=null;
-          result[index]=messages[clean.indexOf(message)];
-        }
+      // Only restore the exact carrier, with its original role and inline
+      // boundaries. A missing or ambiguous carrier invalidates the rewrite.
+      const result=[...processed],keys=processed.map(m=>JSON.stringify(m));
+      for(const message of anchors){
+        const key=JSON.stringify(message);
+        const index=keys.indexOf(key);
+        if(!tavern.includes(message)||index<0||keys.lastIndexOf(key)!==index||
+          clean.some(m=>m!==message&&JSON.stringify(m)===key))return null;
+        result[index]=messages[clean.indexOf(message)];
       }
-      return insert(result,missing);
+      return result;
     }
-    function insert(processed,missing){
-      if(!missing.size)return processed;
-      // A complete rewrite has no character/outlet anchors. Use the last
-      // action as the boundary and retain configured roles and chat depths.
-      const gaps=Array.from({length:processed.length+1},()=>[]);
-      const action=processed.findLastIndex(m=>m.role==='user');
-      for(const {position,role,depth,content} of missing){
-        const index=position==='before'?0:position==='atDepth'?Math.max(0,processed.length-depth):
-          action<0?processed.length:action;
-        gaps[index].push({role,content:expand?expand(content):content});
-      }
-      return gaps.flatMap((rows,i)=>i<processed.length?[...rows,processed[i]]:rows);
-    }
-    return {messages:insert(messages,new Set(detached)),tavern,rebuild};
+    return {messages,tavern,rebuild};
   }
   const outlets=new Map();
   for(const s of slots.filter(s=>s.position==='outlet').sort((a,b)=>b.order-a.order)){

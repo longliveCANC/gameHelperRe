@@ -121,11 +121,13 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
     try{[prompt]=await prepareOpenAIMessages(input,false)}
     finally{eventSource.removeListener(readyEvent,slots.remember)}
     signal.throwIfAborted();
+    slots.remember({chat:prompt});
     const data={prompt};
     await eventSource.emit(eventTypes.GENERATE_AFTER_DATA,data,false);
     signal.throwIfAborted();
     const {generate_data:params}=await createGenerationParameters({...settings,function_calling:true,n:1},model,'normal',data.prompt);
     signal.throwIfAborted();
+    slots.remember({chat:params.messages});
     await eventSource.emit(eventTypes.CHAT_COMPLETION_SETTINGS_READY,params);
     signal.throwIfAborted();
     // Listeners can replace the entire array. Only expand AIRP slots after tavern templates finish.
@@ -146,7 +148,9 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
       throw Error('酒馆角色或模型已切换，请重新提交');
     async function assemble(processed,complete){
       if(JSON.stringify(processed)===JSON.stringify(layout.tavern))return complete;
-      const result=records.insert(layout.rebuild(processed));
+      const rebuilt=layout.rebuild(processed);
+      if(!rebuilt)return complete;
+      const result=records.insert(rebuilt);
       await checkBudget(result);
       return records.insert(result,reserve);
     }
