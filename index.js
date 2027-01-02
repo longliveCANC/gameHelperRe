@@ -1,7 +1,6 @@
 import {displayName} from './project-name.js';
 import {defaultCard,tavernInfo} from './default-card.js';
 import {selected_world_info,world_info,METADATA_KEY} from '/scripts/world-info.js';
-import {user_avatar} from '/scripts/personas.js';
 import {isGenerating,saveSettings} from '/script.js';
 import {characterBinding,recoverCharacter} from './character.js';
 import {generationSettings,requestObserver} from './request-trace.js';
@@ -21,14 +20,15 @@ const fetchGeneration=shared.fetchTurn??=requestObserver(globalThis);
 const context=()=>SillyTavern.getContext();
 const install=shared.install??=defaultCard(context,fetch,navigator.locks,()=>world_info);
 const binding=shared.binding??=characterBinding(context,()=>isGenerating()||document.querySelector('#curEditTextarea,.reasoning_edit_textarea'),install);
+let personaRevision=0;
 async function openingPlayer(){
   const {name1,powerUserSettings}=context();
-  return {name:name1,avatar:user_avatar,description:powerUserSettings.persona_description??''};
+  return {name:name1,revision:personaRevision,description:powerUserSettings.persona_description??''};
 }
-async function editOpeningDescription({avatar,name,previous,description}){
+async function editOpeningDescription({revision,name,previous,description}){
   const {name1,powerUserSettings}=context();
   const field=document.getElementById('persona_description');
-  if(user_avatar!==avatar||name1!==name||previous!==(powerUserSettings.persona_description??''))
+  if(personaRevision!==revision||name1!==name||previous!==(powerUserSettings.persona_description??''))
     throw Error('酒馆人设已变更，请重新进入角色配置');
   if(!field||typeof description!=='string')throw Error('无法编辑酒馆介绍');
   // Use the persona editor's own update, token count and debounced settings save.
@@ -44,6 +44,7 @@ async function describeTavern(card){
 const userFiles=tavernFiles(()=>SillyTavern.getContext().getRequestHeaders());
 const player=tavernPlayer(webBase(location.hostname));
 const ctx=SillyTavern.getContext();
+ctx.eventSource.on(ctx.eventTypes.PERSONA_CHANGED,()=>{personaRevision++});
 registerMacros(ctx);
 let updates;
 ctx.eventSource.on(ctx.eventTypes.APP_READY,()=>{

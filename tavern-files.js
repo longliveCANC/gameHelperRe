@@ -7,7 +7,7 @@ const prefix=pluginId+'-';
 const valid=id=>typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id);
 const index=prefix+'index.json';
 const catalog=prefix+'catalog.json';
-const catalogVersion=2;
+const catalogVersion=3;
 const recent=prefix+'latest.json';
 const updated=save=>save._webUpdated??save.created??0;
 const filename=id=>prefix+id+'.json';
@@ -35,20 +35,33 @@ function saveSummary({floors,config={}}){
   return {excerpt,mods};
 }
 
-// Keep only the two preview version lists. Resolve their selections when the row is opened.
+// Keep only the two preview lists and their selections. Read image status when the row opens.
 function saveCard(save,bytes){
   const {id,config={},floors,created,title}=save;
   if(!Array.isArray(floors))throw Error('存档楼层 floors 缺失或格式错误');
   const current=save.worlds?.当前;
   const state=(current==null?save.state:save.state?.[current])??{};
-  const place=state.live?.当前位置,player=config.playerName;
+  const player=config.playerName;
   const character=player||Object.keys(state.profile??{}).find(name=>state.profile[name]?.类型==='角色');
-  const assets=refs=>Array.isArray(refs)?refs.map(v=>v?.asset).filter(valid):valid(refs)?[refs]:[];
+  const environment=character&&state.live?.[character]?.所处环境;
+  const place=environment?environment.位置:state.live?.当前位置;
+  const imageChoices={};
+  function assets(refs){
+    const ids=Array.isArray(refs)?refs.map(v=>v?.asset).filter(valid):valid(refs)?[refs]:[];
+    if(ids.length>1&&config._imageChoices){
+      const versions=new Set(ids);
+      for(const id of versions){
+        const choice=config._imageChoices[id];
+        if(versions.has(choice))imageChoices[id]=choice;
+      }
+    }
+    return ids;
+  }
   return {id,created,updated:updated(save),title,player,character,place,clock:state.live?.时钟,
-    cardName:save._tavernCard?.name,dlc:config.dlc,turns:floors.length,
+    ...save.party&&{partyId:save.party.id},cardName:save._tavernCard?.name,dlc:config.dlc,turns:floors.length,
     dataMode:config.stateMode==='clock_only'?'minimal':config.ledgerMode,
     ...saveSummary(save),bytes:bytes??new Blob([JSON.stringify(save)]).size,
-    sceneAssets:assets(config._backgrounds?.[place]),portraitAssets:assets(config._portraits?.[character])};
+    sceneAssets:assets(config._backgrounds?.[place]),portraitAssets:assets(config._portraits?.[character]),imageChoices};
 }
 
 function encode(value){

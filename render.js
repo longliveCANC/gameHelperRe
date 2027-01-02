@@ -1,3 +1,5 @@
+import {setUserName,saveSettingsDebounced} from '/script.js';
+import {cancelDebounce} from '/scripts/utils.js';
 import {promptStory} from './story.js';
 import {historyLayout} from './history-layout.js';
 import {worldSlots} from './placements.js';
@@ -11,9 +13,9 @@ import {MacrosParser} from '/scripts/macros.js';
 import {bindLastUserMessage,expandLegacy} from './macros.js';
 import {shared} from './shared.js';
 
-export async function render({history,ranges,bounds,timing,lastUserMessage,variables,reserve=[],tools,placements=[]},signal){
+export async function render({persona,history,ranges,bounds,timing,lastUserMessage,variables,reserve=[],tools,placements=[]},signal){
   signal.throwIfAborted();
-  const ctx=SillyTavern.getContext();
+  let ctx=SillyTavern.getContext();
   if(shared.rendering||isGenerating())throw Error('酒馆正在生成，请稍后再试');
   if(ctx.mainApi!=='openai')throw Error('请在酒馆选择聊天补全接口');
   const character=ctx.characters[ctx.characterId];
@@ -38,7 +40,14 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
   let ready=false;
   shared.rendering=true;
   shared.snapshot=variables;
+  const originalName=ctx.name1,originalBio=ctx.powerUserSettings.persona_description;
   try{
+    if(persona){
+      setUserName('玩家们',{toastPersonaNameChange:false});
+      cancelDebounce(saveSettingsDebounced);
+      ctx.powerUserSettings.persona_description=persona;
+      ctx=SillyTavern.getContext();
+    }
     // Isolate the open chat before listeners install prompts for this generation.
     for(const key of Object.keys(prompts))delete prompts[key];
     await eventSource.emit(eventTypes.GENERATION_STARTED,'normal',{signal},false);
@@ -160,6 +169,10 @@ export async function render({history,ranges,bounds,timing,lastUserMessage,varia
     for(const key of Object.keys(prompts))delete prompts[key];
     Object.assign(prompts,saved);
     shared.snapshot=undefined;
+    if(persona){
+      if(ctx.powerUserSettings.persona_description===persona)ctx.powerUserSettings.persona_description=originalBio;
+      if(SillyTavern.getContext().name1==='玩家们')setUserName(originalName,{toastPersonaNameChange:false});
+    }
     settings.function_calling=originalCalling;
     restoreMessage();
     if(!ready)end();
